@@ -3,6 +3,7 @@
 import base64
 import json
 import logging
+from pathlib import Path
 from typing import Any
 
 import boto3
@@ -132,6 +133,27 @@ def test_create_job_accepts_base64_body(
 
     assert response["statusCode"] == 202
     assert _body(response)["include_quoted"] is False
+
+
+def test_create_job_accepts_cli_urls_file(
+    dependencies: ApiDependencies, launcher: FakeLauncher
+) -> None:
+    # CLI 的 urls.json 範本可以直接當成 POST /api/jobs 的 body。
+    example = Path(__file__).resolve().parents[2] / "urls.example.json"
+
+    response = handle_request(
+        _post(None, raw=example.read_text("utf-8")), dependencies
+    )
+
+    assert response["statusCode"] == 202
+    body = _body(response)
+    assert body["tweet_ids"] == [
+        "1234567890123456789",
+        "9876543210987654321",
+        "1111111111111111111",
+    ]
+    assert body["include_quoted"] is False
+    assert launcher.launched == [body["job_id"]]
 
 
 @pytest.mark.parametrize(

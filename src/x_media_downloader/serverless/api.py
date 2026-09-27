@@ -3,7 +3,8 @@
 路由（API Gateway REST API，Lambda proxy integration）：
 
 - ``POST /api/jobs``：建立下載工作，body 為
-  ``{"urls": ["https://x.com/..."], "include_quoted": false}``。
+  ``{"urls": ["https://x.com/..."], "include_quoted": false}``（與 CLI 的
+  ``urls.json`` 相同，見 :mod:`download_request`）。
 - ``GET /api/jobs/{job_id}``：查詢工作狀態；完成後附上媒體清單（這時還沒
   下載任何媒體）。
 - ``POST /api/jobs/{job_id}/selections``：依媒體清單下載要的檔案並打包成
@@ -26,6 +27,10 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Protocol
 
+from x_media_downloader.download_request import (
+    DownloadRequest,
+    InvalidDownloadRequestError,
+)
 from x_media_downloader.errors import InvalidTweetReferenceError
 from x_media_downloader.logger import get_logger, log_context
 from x_media_downloader.serverless import aws
@@ -217,20 +222,14 @@ def _create_job(
     event: Mapping[str, Any], dependencies: ApiDependencies, user: str
 ) -> Response:
     """建立下載工作並啟動 Worker，回應 HTTP 202。"""
-    body = json_body(event)
-    urls = body.get("urls")
-    if (
-        not isinstance(urls, list)
-        or not urls
-        or not all(isinstance(url, str) for url in urls)
-    ):
-        raise BadRequestError("請提供至少一個推文網址（urls）")
-    include_quoted = body.get("include_quoted", False)
-    if not isinstance(include_quoted, bool):
-        raise BadRequestError("include_quoted 必須是布林值")
+    try:
+        request = DownloadRequest.from_payload(json_body(event))
+    except InvalidDownloadRequestError as exc:
+        raise BadRequestError(str(exc)) from exc
+    include_quoted = request.include_quoted
 
     try:
-        tweet_ids = parse_tweet_ids(urls)
+        tweet_ids = parse_tweet_ids(request.urls)
     except InvalidTweetReferenceError as exc:
         raise BadRequestError(str(exc), invalid=list(exc.values)) from exc
     limit = dependencies.settings.max_tweets_per_job

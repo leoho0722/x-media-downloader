@@ -1,5 +1,6 @@
 """命令列介面的端對端測試。"""
 
+import json
 from pathlib import Path
 
 import httpx
@@ -264,6 +265,130 @@ def test_download_reads_env_file(
 
     request = route.calls.last.request
     assert request.headers["Authorization"] == "Bearer from-file"
+
+
+def _write_request(path: Path, body: object) -> Path:
+    """寫出 urls.json（格式同 ``POST /api/jobs`` 的 body）。"""
+    path.write_text(json.dumps(body), "utf-8")
+    return path
+
+
+@pytest.mark.usefixtures("token")
+def test_download_reads_urls_from_input_file(
+    tmp_path: Path, respx_mock: respx.MockRouter
+) -> None:
+    route = respx_mock.get(TWEETS_URL).respond(json={"data": []})
+    urls_file = _write_request(
+        tmp_path / "urls.json",
+        {"urls": ["https://x.com/a/status/100", "200"]},
+    )
+
+    result = runner.invoke(
+        app, ["download", "-i", str(urls_file), "300", "100"]
+    )
+
+    # 檔案中的網址在前，命令列的在後；重複的推文只查一次。
+    assert "正在下載 3 則推文" in result.output
+    assert route.calls.last.request.url.params["ids"] == "100,200,300"
+
+
+@pytest.mark.usefixtures("token")
+@pytest.mark.parametrize(
+    ("in_file", "flag", "expected"),
+    [
+        (False, False, False),
+        (True, False, True),
+        (False, True, True),
+        (True, True, True),
+    ],
+)
+def test_include_quoted_from_file_or_flag(
+    tmp_path: Path,
+    respx_mock: respx.MockRouter,
+    in_file: bool,
+    flag: bool,
+    expected: bool,
+) -> None:
+    respx_mock.get(TWEETS_URL).respond(
+        json={
+            "data": [
+                {
+                    "id": "100",
+                    "author_id": "1",
+                    "referenced_tweets": [{"type": "quoted", "id": "200"}],
+                }
+            ],
+            "includes": {
+                "users": [
+                    {"id": "1", "username": "alice"},
+                    {"id": "2", "username": "bob"},
+                ],
+                "tweets": [
+                    {
+                        "id": "200",
+                        "author_id": "2",
+                        "attachments": {"media_keys": ["3_1"]},
+                    }
+                ],
+                "media": [
+                    {
+                        "media_key": "3_1",
+                        "type": "photo",
+                        "url": "https://pbs.twimg.com/media/Q.jpg",
+                    }
+                ],
+            },
+        }
+    )
+    photo = respx_mock.get(
+        "https://pbs.twimg.com/media/Q?format=jpg&name=orig"
+    ).respond(content=b"quoted")
+    urls_file = _write_request(
+        tmp_path / "urls.json", {"urls": ["100"], "include_quoted": in_file}
+    )
+    args = ["download", "-i", str(urls_file), "-o", str(tmp_path / "out")]
+    if flag:
+        args.append("--include-quoted")
+
+    runner.invoke(app, args)
+
+    assert photo.called is expected
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        ("not json", "請求內容必須是 JSON"),
+        ('["1"]', "請求內容必須是 JSON 物件"),
+        ('{"urls": []}', "請提供至少一個推文網址（urls）"),
+        ('{"urls": ["1"], "include_quoted": "yes"}', "include_quoted"),
+    ],
+)
+def test_download_rejects_invalid_input_file(
+    tmp_path: Path, content: str, message: str
+) -> None:
+    urls_file = tmp_path / "urls.json"
+    urls_file.write_text(content, "utf-8")
+
+    result = runner.invoke(app, ["download", "--input", str(urls_file)])
+
+    assert result.exit_code == 2
+    assert message in result.output
+
+
+def test_download_requires_urls_or_input_file() -> None:
+    result = runner.invoke(app, ["download"])
+
+    assert result.exit_code == 2
+    assert "請提供推文網址，或以 --input 指定 urls.json" in result.output
+
+
+def test_download_rejects_missing_input_file(tmp_path: Path) -> None:
+    result = runner.invoke(
+        app, ["download", "-i", str(tmp_path / "missing.json")]
+    )
+
+    assert result.exit_code == 2
 
 
 def test_download_rejects_invalid_urls() -> None:

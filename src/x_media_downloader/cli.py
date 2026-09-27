@@ -11,6 +11,10 @@ from rich.markup import escape
 
 from x_media_downloader import __version__
 from x_media_downloader.config import AppEnv, Settings
+from x_media_downloader.download_request import (
+    DownloadRequest,
+    InvalidDownloadRequestError,
+)
 from x_media_downloader.downloader import DownloadResult, DownloadStatus
 from x_media_downloader.errors import (
     ConfigurationError,
@@ -73,9 +77,26 @@ def main(
 @app.command(help="下載一或多則推文的照片與影片。")
 def download(
     urls: Annotated[
-        list[str],
-        typer.Argument(help="推文網址或 ID。", show_default=False),
-    ],
+        list[str] | None,
+        typer.Argument(
+            help="推文網址或 ID；可以與 --input 一起使用。",
+            show_default=False,
+        ),
+    ] = None,
+    input_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--input",
+            "-i",
+            exists=True,
+            dir_okay=False,
+            help=(
+                "從 JSON 檔讀取推文網址，格式與 POST /api/jobs 的 body 相同："
+                '{"urls": [...], "include_quoted": false}。'
+            ),
+            show_default=False,
+        ),
+    ] = None,
     output_dir: Annotated[
         Path | None,
         typer.Option(
@@ -137,8 +158,17 @@ def download(
     ] = False,
 ) -> None:
     """下載一或多則推文的照片與影片；說明文字由 ``help`` 參數提供。"""
+    values = list(urls or [])
+    if input_file is not None:
+        request = _read_request(input_file)
+        values = [*request.urls, *values]
+        include_quoted = include_quoted or request.include_quoted
+    if not values:
+        raise typer.BadParameter(
+            "請提供推文網址，或以 --input 指定 urls.json", param_hint="URLS"
+        )
     try:
-        tweet_ids = parse_tweet_ids(urls)
+        tweet_ids = parse_tweet_ids(values)
     except InvalidTweetReferenceError as exc:
         raise typer.BadParameter(str(exc), param_hint="URLS") from exc
 
@@ -173,6 +203,16 @@ def download(
     _print_summary(report)
     if report.has_failures:
         raise typer.Exit(EXIT_FAILURE)
+
+
+def _read_request(path: Path) -> DownloadRequest:
+    """讀取 ``--input`` 的 JSON 檔（格式同 ``POST /api/jobs`` 的 body）。"""
+    try:
+        return DownloadRequest.from_json(path.read_bytes())
+    except (OSError, InvalidDownloadRequestError) as exc:
+        raise typer.BadParameter(
+            f"{path} 的內容不正確：{exc}", param_hint="--input"
+        ) from exc
 
 
 def _load_settings(env_file: Path | None, **overrides: Any) -> Settings:

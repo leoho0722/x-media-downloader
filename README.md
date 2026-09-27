@@ -61,7 +61,30 @@ uv run xmd download https://x.com/someone/status/1234567890123456789 --include-q
 
 # 改用 Prod App 的憑證（預設為 XMD_ENV 或 dev）
 uv run xmd download 1234567890123456789 --env prod
+
+# 從 urls.json 讀取要下載的推文（格式與 POST /api/jobs 的 body 相同）
+cp urls.example.json urls.json   # 編輯 urls 陣列
+uv run xmd download -i urls.json
 ```
+
+`urls.json` 與後端 `POST /api/jobs` 的 body 使用同一種格式，同一份檔案可以給 CLI 在本機下載，也可以直接送給已部署的 API（例如 `curl -d @urls.json`）：
+
+```json
+{
+  "urls": [
+    "https://x.com/someone/status/1234567890123456789",
+    "https://twitter.com/another/status/9876543210987654321/photo/1",
+    "1111111111111111111"
+  ],
+  "include_quoted": false
+}
+```
+
+- `urls`：必填，至少一個字串；每個是推文網址（`x.com`、`twitter.com` 及其子網域）或數字 ID。重複的推文只下載一次。
+- `include_quoted`：選填，預設 `false`；與 `--include-quoted` 任一為 `true` 就一併下載被引用推文的媒體。
+- 可以同時在命令列加上其他網址：檔案中的在前、命令列的在後。
+- 格式不正確時以結束代碼 `2` 結束並說明原因（例如「請提供至少一個推文網址（urls）」），訊息與 API 的 `400` 回應相同。
+- CLI 沒有推文數量上限；送給 API 時每個工作最多 20 則。`urls.json` 已列在 `.gitignore`，範本為 `urls.example.json`。
 
 輸出範例：
 
@@ -86,6 +109,7 @@ downloads/bob/9876543210/gif_1.mp4
 
 | 選項 | 說明 |
 | --- | --- |
+| `-i, --input` | 從 JSON 檔讀取推文網址，格式與 `POST /api/jobs` 的 body 相同 |
 | `-o, --output` | 輸出目錄（預設 `XMD_OUTPUT_DIR` 或 `downloads`） |
 | `--include-quoted` | 一併下載被引用推文的媒體，存放在原作者與原推文的資料夾 |
 | `--overwrite` | 覆寫已存在的檔案（預設略過） |
@@ -320,7 +344,7 @@ scripts/update-leokit.sh v0.2.0   # 省略參數則重新建置 VERSION 記錄�
 
 所有請求都需要在 `Authorization` 標頭帶上 Cognito 的 ID token；未登入或 token 無效回應 `401`，超過流量上限回應 `429`。
 
-`POST /api/jobs`：建立下載工作，回應 `202`，內容為工作狀態（同下方 `GET`）加上今天的配額 `quota`。今天的工作數已達上限時回應 `429`：
+`POST /api/jobs`：建立下載工作，回應 `202`，內容為工作狀態（同下方 `GET`）加上今天的配額 `quota`。body 與 CLI 的 `urls.json` 格式相同（見 `urls.example.json`）；`urls` 可以放多則推文，一次請求建立一個工作、只扣 1 個每日配額，去除重複後最多 20 則。今天的工作數已達上限時回應 `429`：
 
 ```json
 {"urls": ["https://x.com/someone/status/1234567890123456789"], "include_quoted": false}
@@ -426,6 +450,7 @@ fields @timestamp, level_label, logger, message
 | 模組 | 職責 |
 | --- | --- |
 | `models.py` | 與 Provider 無關的領域模型（`Tweet`、`Media`、`VideoVariant`） |
+| `download_request.py` | 下載請求格式（`{"urls": [...], "include_quoted": false}`），CLI 的 `urls.json` 與 `POST /api/jobs` 共用 |
 | `providers/base.py` | `TweetProvider` 介面：取得推文並轉換成領域模型 |
 | `providers/x_api_provider.py` | X API v2 實作：一次最多查 100 則、錯誤轉換（401／429／網路錯誤） |
 | `quality.py` | 照片 `name=orig` 改寫、影片最高位元率挑選 |
