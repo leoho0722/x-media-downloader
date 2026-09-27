@@ -1,0 +1,305 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  X 媒體下載器的 GitHub Actions CD：GitHub OIDC provider、GitHub Actions
+  部署角色、CloudFormation 執行角色與 SAM 建置產物 bucket。每個 AWS 帳號與
+  區域建立一次（見 scripts/bootstrap-cd.sh）。
+
+Parameters:
+  GitHubRepository:
+    Type: String
+    Default: leoho0722/x-media-downloader
+    AllowedPattern: "^[A-Za-z0-9_.\\-]+/[A-Za-z0-9_.\\-]+$"
+    Description: 允許部署的 GitHub repository（owner/repo）。
+  GitHubEnvironment:
+    Type: String
+    Default: production
+    AllowedPattern: "^[A-Za-z0-9_.\\-]+$"
+    Description: >-
+      允許部署的 GitHub Environment；只有在這個 Environment 執行的 job
+      才能取得部署角色。
+  AppStackName:
+    Type: String
+    Default: x-media-downloader
+    AllowedPattern: "^[a-z][a-z0-9\\-]*$"
+    Description: >-
+      要部署的應用程式 stack 名稱（小寫）；兩個角色的權限都限縮在這個 stack
+      與它建立的資源。
+  CreateOidcProvider:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "true"
+    Description: >-
+      是否建立 GitHub 的 OIDC provider；一個帳號只能有一個，帳號已經有時
+      設為 false 沿用。
+
+Conditions:
+  CreateProvider: !Equals [!Ref CreateOidcProvider, "true"]
+
+Resources:
+  # GitHub Actions 以 OIDC token 換取暫時的 AWS 憑證，不需要長期金鑰。
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: CreateProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList:
+        - sts.amazonaws.com
+
+  # sam deploy 上傳 Lambda 套件與展開後的範本；部署完成後即可刪除，因此
+  # 30 天後自動清除。刪除這個 stack 時保留 bucket，避免內容未清空而失敗。
+  ArtifactsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireArtifacts
+            Status: Enabled
+            ExpirationInDays: 30
+          - Id: AbortIncompleteUploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+
+  ArtifactsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ArtifactsBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          # 只允許 HTTPS 存取。
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt ArtifactsBucket.Arn
+              - !Sub "${ArtifactsBucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  # CloudFormation 建立、更新應用程式 stack 的資源時使用的角色；只有
+  # CloudFormation 能取得，權限依 template.yaml 用到的服務與 stack 名稱限縮。
+  CloudFormationExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      # IAM 角色的說明只接受 ASCII 與 Latin-1 字元，因此以英文撰寫。
+      Description: >-
+        Used by CloudFormation to deploy the x-media-downloader stack
+        (passed in by the GitHub Actions deploy role).
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudformation.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: deploy-app-stack
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # SAM 產生的 Lambda 角色名稱為 <stack>-<函式>Role-<亂數>。
+              - Sid: LambdaRoles
+                Effect: Allow
+                Action:
+                  - iam:AttachRolePolicy
+                  - iam:CreateRole
+                  - iam:DeleteRole
+                  - iam:DeleteRolePolicy
+                  - iam:DetachRolePolicy
+                  - iam:GetRole
+                  - iam:GetRolePolicy
+                  - iam:ListAttachedRolePolicies
+                  - iam:ListInstanceProfilesForRole
+                  - iam:ListRolePolicies
+                  - iam:ListRoleTags
+                  - iam:PutRolePolicy
+                  - iam:TagRole
+                  - iam:UntagRole
+                  - iam:UpdateAssumeRolePolicy
+                  - iam:UpdateRole
+                  - iam:UpdateRoleDescription
+                Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${AppStackName}-*FunctionRole-*"
+              - Sid: PassLambdaRoles
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${AppStackName}-*FunctionRole-*"
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: lambda.amazonaws.com
+              - Sid: LambdaFunctions
+                Effect: Allow
+                Action: lambda:*
+                Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AppStackName}-*Function-*"
+              # Lambda 以呼叫者（CloudFormation）的權限讀取 sam deploy 上傳的套件。
+              - Sid: ReadArtifacts
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:GetObjectVersion
+                Resource: !Sub "${ArtifactsBucket.Arn}/*"
+              - Sid: DynamoDBTables
+                Effect: Allow
+                Action: dynamodb:*
+                Resource: !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${AppStackName}-*Table-*"
+              # CloudFormation 產生的 bucket 名稱為小寫的 <stack>-<邏輯 ID>-<亂數>。
+              - Sid: AppBuckets
+                Effect: Allow
+                Action: s3:*
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:s3:::${AppStackName}-archivebucket-*"
+                  - !Sub "arn:${AWS::Partition}:s3:::${AppStackName}-webbucket-*"
+              - Sid: WebUrlParameter
+                Effect: Allow
+                Action:
+                  - ssm:AddTagsToResource
+                  - ssm:DeleteParameter
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                  - ssm:ListTagsForResource
+                  - ssm:PutParameter
+                  - ssm:RemoveTagsFromResource
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AppStackName}/*"
+              - Sid: DescribeParameters
+                Effect: Allow
+                Action: ssm:DescribeParameters
+                Resource: "*"
+              - Sid: ScheduleRule
+                Effect: Allow
+                Action: events:*
+                Resource: !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/${AppStackName}-*"
+              - Sid: RestApi
+                Effect: Allow
+                Action: apigateway:*
+                Resource: !Sub "arn:${AWS::Partition}:apigateway:${AWS::Region}::/*"
+              # Cognito 與 CloudFront 的建立動作無法以資源 ARN 限縮。
+              - Sid: UserPool
+                Effect: Allow
+                Action: cognito-idp:*
+                Resource: "*"
+              - Sid: Distribution
+                Effect: Allow
+                Action: cloudfront:*
+                Resource: "*"
+
+  # GitHub Actions 的 CD 以 OIDC 取得的角色：只能部署應用程式 stack（交給
+  # CloudFormation 執行角色建立資源）、上傳建置產物與同步網頁。
+  GitHubDeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: >-
+        Assumed by GitHub Actions CD (via OIDC) to deploy x-media-downloader.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If
+                - CreateProvider
+                - !Ref GitHubOidcProvider
+                - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                # 只允許這個 repository 在指定 Environment 執行的 job。
+                token.actions.githubusercontent.com:sub: !Sub "repo:${GitHubRepository}:environment:${GitHubEnvironment}"
+      Policies:
+        - PolicyName: deploy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: AppStack
+                Effect: Allow
+                Action:
+                  - cloudformation:CreateChangeSet
+                  - cloudformation:DeleteChangeSet
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:DescribeStackResource
+                  - cloudformation:DescribeStackResources
+                  - cloudformation:DescribeStacks
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:GetTemplate
+                  - cloudformation:GetTemplateSummary
+                  - cloudformation:ListStackResources
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${AppStackName}/*"
+                  - !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:changeSet/*"
+              # template.yaml 使用 SAM transform，建立 change set 時由 CloudFormation 展開。
+              - Sid: SamTransform
+                Effect: Allow
+                Action: cloudformation:CreateChangeSet
+                Resource: !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:aws:transform/Serverless-2016-10-31"
+              - Sid: InspectTemplate
+                Effect: Allow
+                Action:
+                  - cloudformation:GetTemplateSummary
+                  - cloudformation:ValidateTemplate
+                Resource: "*"
+              - Sid: PassExecutionRole
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt CloudFormationExecutionRole.Arn
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: cloudformation.amazonaws.com
+              - Sid: UploadArtifacts
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource: !Sub "${ArtifactsBucket.Arn}/*"
+              - Sid: ListArtifacts
+                Effect: Allow
+                Action:
+                  - s3:GetBucketLocation
+                  - s3:ListBucket
+                Resource: !GetAtt ArtifactsBucket.Arn
+              # scripts/deploy.sh 把 web/ 同步到網頁 bucket。
+              - Sid: ListWebBucket
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${AppStackName}-webbucket-*"
+              - Sid: SyncWebObjects
+                Effect: Allow
+                Action:
+                  - s3:DeleteObject
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${AppStackName}-webbucket-*/*"
+              - Sid: InvalidateCache
+                Effect: Allow
+                Action: cloudfront:CreateInvalidation
+                Resource: !Sub "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/*"
+
+Outputs:
+  DeployRoleArn:
+    Description: GitHub 變數 AWS_DEPLOY_ROLE_ARN
+    Value: !GetAtt GitHubDeployRole.Arn
+  CloudFormationExecutionRoleArn:
+    Description: GitHub 變數 AWS_CFN_EXECUTION_ROLE_ARN
+    Value: !GetAtt CloudFormationExecutionRole.Arn
+  ArtifactsBucketName:
+    Description: GitHub 變數 SAM_ARTIFACTS_BUCKET
+    Value: !Ref ArtifactsBucket

@@ -158,6 +158,8 @@ flowchart LR
 
 ### 部署
 
+合併到 `main` 後會由 GitHub Actions 自動部署（見下方的「自動部署（GitHub Actions CD）」）；以下是在本機手動部署的步驟，第一次設定 Bearer Token 與管理員時也會用到。
+
 前置作業：已設定 AWS 認證（`aws configure` 或 SSO），並安裝 AWS CLI 與 SAM CLI（Dev Container 已內建）。
 
 1. 把 X API Bearer Token 存到 SSM Parameter Store（SecureString）：
@@ -207,6 +209,50 @@ flowchart LR
 | `WorkerMemorySize` | `1024` | Worker 記憶體（MB） |
 | `WorkerEphemeralStorageSize` | `2048` | Worker `/tmp` 空間（MB），需容納一次下載的所有媒體 |
 | `LogLevel` | `INFO` | 寫到 CloudWatch Logs 的最低等級 |
+
+### 自動部署（GitHub Actions CD）
+
+`.github/workflows/cd.yml`：push 到 `main`（例如合併 Pull Request）時，先跑完 CI（`ci.yml`），通過後在 GitHub Environment `production` 執行 `scripts/deploy.sh`（`SAM_CONFIG_ENV=ci`：不需確認 change set，沒有變更也不算失敗），完成後在 Environment 顯示 Web 網址。也可以在 Actions 頁面手動執行（Run workflow）。同一時間只部署一次，後來的部署排隊等候。
+
+GitHub Actions 以 **OIDC** 取得暫時的 AWS 憑證，GitHub 上不存放任何 AWS 金鑰。第一次設定：
+
+1. 依上方手動部署的步驟 1 建立 Bearer Token 的 SSM 參數（CD 不會碰這個值，之後可在管理後台更換）。
+2. 用有 IAM 管理權限的 AWS 憑證執行一次 bootstrap（每個帳號與區域一次）：
+
+   ```bash
+   scripts/bootstrap-cd.sh ap-northeast-1
+   ```
+
+   會以 `deploy/cd-bootstrap.yaml` 建立 stack `xmd-github-cd`：
+
+   - **GitHub 的 OIDC provider**：帳號已經有時沿用。
+   - **GitHub Actions 部署角色**：只有 `leoho0722/x-media-downloader` 在 `production` Environment 執行的 job 能取得。只能對 `x-media-downloader` stack 建立與執行 change set、上傳建置產物、同步網頁 bucket 與清除 CloudFront 快取。
+   - **CloudFormation 執行角色**：只有 CloudFormation 能取得，用來建立 `template.yaml` 的資源；IAM、Lambda、DynamoDB、S3、EventBridge、SSM 的權限限縮在這個 stack 建立的資源名稱。
+   - **SAM 建置產物 bucket**：30 天後自動刪除。
+
+   要用於其他 repository、Environment 或 stack 名稱時，以環境變數 `GITHUB_REPOSITORY`、`GITHUB_ENVIRONMENT`、`STACK_NAME` 指定。
+
+3. 在 GitHub repository 的 **Settings → Environments** 建立 `production`，把腳本印出的值設為這個 Environment 的變數（Variables，不是 Secrets）：
+
+   | 變數 | 說明 |
+   | --- | --- |
+   | `AWS_REGION` | 部署的區域 |
+   | `AWS_DEPLOY_ROLE_ARN` | GitHub Actions 部署角色 |
+   | `AWS_CFN_EXECUTION_ROLE_ARN` | CloudFormation 執行角色 |
+   | `SAM_ARTIFACTS_BUCKET` | SAM 建置產物 bucket |
+   | `SAM_PARAMETER_OVERRIDES`（選填） | 覆寫上表的參數，例如 `AuthDomainPrefix=my-xmd EmailDailyLimit=40` |
+   | `STACK_NAME`（選填） | 預設 `x-media-downloader`；需與 bootstrap 時相同 |
+
+   建議在 Environment 設定 **Deployment branches** 只允許 `main`；需要人工核准時加上 **Required reviewers**。
+
+4. 合併到 `main` 或手動執行 CD 即會部署。第一次部署完成後，再依手動部署的步驟 3 設定第一位管理員。
+
+注意：
+
+- 還沒設定上述變數時，CD 會略過部署並留下警告；只設定了一部分則會失敗。
+- `SAM_PARAMETER_OVERRIDES` 沒有列出的參數一律使用預設值（CloudFormation 不會沿用先前手動部署時的值），請把需要的參數都列上。
+- `template.yaml` 使用新的 AWS 服務時，要在 `deploy/cd-bootstrap.yaml` 的 CloudFormation 執行角色加上對應權限，再重新執行 `scripts/bootstrap-cd.sh`。
+- 能 push 到 `main` 的人就能部署（包括修改 Lambda 的 IAM 角色），請以 branch protection 保護 `main`。
 
 ### Web 介面（LeoKit Design System）
 
@@ -380,6 +426,8 @@ fields @timestamp, level_label, logger, message
 | `serverless/archive.py` | S3 上的媒體清單、zip 打包與上傳、presigned URL |
 | `web/` | 第二版 Web 介面（LeoKit Design System，原生 JS） |
 | `template.yaml` | 第二版 AWS 基礎設施（SAM） |
+| `deploy/cd-bootstrap.yaml` | CD 用的 AWS 資源：GitHub OIDC provider、部署角色、CloudFormation 執行角色、建置產物 bucket |
+| `.github/workflows/` | `ci.yml`（lint、測試、template 與 workflow 檢查）與 `cd.yml`（main 通過 CI 後部署） |
 
 設計重點：
 
@@ -402,7 +450,7 @@ scripts/update-leokit.sh     # 重新建置並更新 web/vendor/leokit
 ```
 
 - 程式註解與 docstring 一律使用正體中文；class、property、常數皆需撰寫 docstring。
-- CI（GitHub Actions）會在 push 到 `main` 與每個 Pull Request 執行 lint、格式檢查、測試、template 驗證與前端語法檢查。
+- CI（GitHub Actions）會在每個 Pull Request 與 push 到 `main`（由 CD 呼叫）時執行 lint、格式檢查、測試、template 驗證、workflow 檢查（actionlint）、shell 腳本檢查（shellcheck）與前端語法檢查。
 
 ## 授權
 

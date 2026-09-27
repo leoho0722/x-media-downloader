@@ -15,3 +15,17 @@ lint = true
 capabilities = "CAPABILITY_IAM"
 confirm_changeset = true
 resolve_s3 = true
+
+# GitHub Actions 的 CD（.github/workflows/cd.yml）使用：不必確認 change set，
+# 沒有變更時也不算失敗；建置產物的 bucket 與 CloudFormation 執行角色由
+# workflow 以 --s3-bucket、--role-arn 指定（見 scripts/bootstrap-cd.sh）。
+[ci.global.parameters]
+stack_name = "x-media-downloader"
+
+[ci.build.parameters]
+build_in_source = true
+
+[ci.deploy.parameters]
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = false
+fail_on_empty_changeset = false
