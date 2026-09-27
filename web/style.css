@@ -111,6 +111,33 @@ body {
   color: var(--text-secondary);
 }
 
+.invite-trail {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-4);
+}
+
+/*
+ * 邀請清單要能看到完整的電子郵件：文字換行而不截斷；窄螢幕上狀態與
+ * 「重新寄送」移到文字下方。
+ */
+#invitations .lk-row__title,
+#invitations .lk-row__sub {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 480px) {
+  #invitations .lk-row {
+    flex-wrap: wrap;
+    row-gap: var(--spacing-8);
+  }
+
+  #invitations .lk-row__body {
+    flex-basis: 100%;
+  }
+}
+
 .noscript {
   max-width: var(--content-max);
   margin: var(--spacing-24) auto;

@@ -34,6 +34,28 @@ class ServerlessSettings(Settings):
     quota_timezone: str = "Asia/Taipei"
     """判斷每日配額換日的時區（``XMD_QUOTA_TIMEZONE``）。"""
 
+    invitations_table: str
+    """記錄邀請的 DynamoDB 資料表名稱（``XMD_INVITATIONS_TABLE``）。"""
+
+    email_daily_limit: int = Field(default=50, ge=1)
+    """Cognito 每天可以寄出的信件數量（``XMD_EMAIL_DAILY_LIMIT``）。
+
+    Cognito 內建的寄信功能每個 AWS 帳號每天最多 50 封；超過的邀請會排到
+    隔天寄送。
+    """
+
+    user_pool_id: str | None = None
+    """Cognito User Pool ID（``XMD_USER_POOL_ID``）。
+
+    只有邀請使用者的 API 與排程 Lambda 需要此設定。
+    """
+
+    web_url_parameter: str | None = None
+    """存放 Web 網址的 SSM 參數名稱（``XMD_WEB_URL_PARAMETER``）。
+
+    只有產生邀請信的自訂訊息 Lambda 需要此設定。
+    """
+
     x_api_bearer_token_parameter: str
     """存放 Bearer Token 的 SSM 參數名稱。
 

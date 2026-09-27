@@ -27,11 +27,10 @@ from x_media_downloader.serverless.worker import (
 
 from .conftest import (
     ARCHIVE_BUCKET,
-    JOBS_TABLE,
     REGION,
     TOKEN_PARAMETER,
-    USAGE_TABLE,
     USER,
+    set_lambda_env,
 )
 
 TWEETS_URL = f"{DEFAULT_BASE_URL}/tweets"
@@ -306,10 +305,7 @@ def test_handler_reads_token_from_ssm(
     boto3.client("ssm", region_name=REGION).put_parameter(
         Name=TOKEN_PARAMETER, Value="from-ssm", Type="SecureString"
     )
-    monkeypatch.setenv("XMD_JOBS_TABLE", JOBS_TABLE)
-    monkeypatch.setenv("XMD_ARCHIVE_BUCKET", ARCHIVE_BUCKET)
-    monkeypatch.setenv("XMD_USAGE_TABLE", USAGE_TABLE)
-    monkeypatch.setenv("XMD_X_API_BEARER_TOKEN_PARAMETER", TOKEN_PARAMETER)
+    set_lambda_env(monkeypatch)
     monkeypatch.setenv("AWS_LAMBDA_FUNCTION_NAME", "xmd-worker")
     aws.reset()
     api = respx_mock.get(TWEETS_URL).respond(json=LOOKUP_RESPONSE)

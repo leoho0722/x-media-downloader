@@ -1,6 +1,6 @@
 """以 moto 模擬 AWS 服務的共用 fixture。"""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -13,8 +13,14 @@ from x_media_downloader.serverless import aws
 from x_media_downloader.serverless.archive import ArchiveStore
 from x_media_downloader.serverless.aws import S3_CONFIG
 from x_media_downloader.serverless.config import ServerlessSettings
+from x_media_downloader.serverless.invitations import (
+    InvitationRepository,
+    InvitationService,
+    InviteOutcome,
+    InviteResult,
+)
 from x_media_downloader.serverless.jobs import JobRepository
-from x_media_downloader.serverless.usage import UsageRepository
+from x_media_downloader.serverless.usage import EmailBudget, UsageRepository
 
 REGION = "ap-northeast-1"
 """測試使用的 AWS 區域。"""
@@ -27,6 +33,12 @@ ARCHIVE_BUCKET = "xmd-archives"
 
 USAGE_TABLE = "xmd-usage"
 """測試用的每日用量 DynamoDB 資料表名稱。"""
+
+INVITATIONS_TABLE = "xmd-invitations"
+"""測試用的邀請 DynamoDB 資料表名稱。"""
+
+USER_POOL_ID = "ap-northeast-1_TEST"
+"""測試用的 Cognito User Pool ID。"""
 
 USER = "user-1"
 """測試用的使用者 ID（Cognito 的 sub）。"""
@@ -42,6 +54,15 @@ TOKEN_PARAMETER = "/x-media-downloader/x-api-bearer-token"
 
 NOW = datetime(2026, 9, 27, 12, 0, tzinfo=UTC)
 """測試使用的固定時間。"""
+
+
+def set_lambda_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """設定 Lambda 共用的必要環境變數（SAM template 的 Globals）。"""
+    monkeypatch.setenv("XMD_JOBS_TABLE", JOBS_TABLE)
+    monkeypatch.setenv("XMD_ARCHIVE_BUCKET", ARCHIVE_BUCKET)
+    monkeypatch.setenv("XMD_USAGE_TABLE", USAGE_TABLE)
+    monkeypatch.setenv("XMD_INVITATIONS_TABLE", INVITATIONS_TABLE)
+    monkeypatch.setenv("XMD_X_API_BEARER_TOKEN_PARAMETER", TOKEN_PARAMETER)
 
 
 class FakeClock:
@@ -112,6 +133,20 @@ def usage_table(aws_environment: None) -> Any:
 
 
 @pytest.fixture
+def invitations_table(aws_environment: None) -> Any:
+    """建立與 SAM template 相同結構的邀請資料表。"""
+    dynamodb = boto3.resource("dynamodb", region_name=REGION)
+    return dynamodb.create_table(
+        TableName=INVITATIONS_TABLE,
+        KeySchema=[{"AttributeName": "email", "KeyType": "HASH"}],
+        AttributeDefinitions=[
+            {"AttributeName": "email", "AttributeType": "S"}
+        ],
+        BillingMode="PAY_PER_REQUEST",
+    )
+
+
+@pytest.fixture
 def s3_client(aws_environment: None) -> Any:
     """建立測試用的 bucket，並回傳 S3 client。"""
     client = boto3.client("s3", region_name=REGION, config=S3_CONFIG)
@@ -141,6 +176,68 @@ def usage(usage_table: Any, clock: FakeClock) -> UsageRepository:
 
 
 @pytest.fixture
+def budget(usage_table: Any, clock: FakeClock) -> EmailBudget:
+    """回傳每天只能寄 2 封信的寄信額度，方便測試額度用完。"""
+    return EmailBudget(usage_table, limit=2, timezone=TAIPEI, clock=clock)
+
+
+class FakeInviter:
+    """記錄邀請、不呼叫 Cognito 的邀請元件。
+
+    寄出時會記錄寄信數量，模擬 Cognito 呼叫自訂訊息 Lambda 的行為。
+    """
+
+    def __init__(self, budget: EmailBudget) -> None:
+        """設定要記錄寄信數量的額度。"""
+        self.budget = budget
+        """寄出時記錄寄信數量的額度。"""
+
+        self.invited: list[str] = []
+        """被呼叫邀請的電子郵件（依呼叫順序）。"""
+
+        self.results: dict[str, InviteResult] = {}
+        """指定電子郵件的邀請結果；未指定的一律寄出成功。"""
+
+        self.on_invite: Callable[[str], None] | None = None
+        """每次邀請時額外執行的動作。"""
+
+    def invite(self, email: str) -> InviteResult:
+        """記錄邀請並回傳預設的結果。"""
+        self.invited.append(email)
+        if self.on_invite is not None:
+            self.on_invite(email)
+        result = self.results.get(email, InviteResult(InviteOutcome.SENT))
+        if result.outcome is InviteOutcome.SENT:
+            self.budget.record()
+        return result
+
+
+@pytest.fixture
+def inviter(budget: EmailBudget) -> FakeInviter:
+    """回傳不呼叫 Cognito 的邀請元件。"""
+    return FakeInviter(budget)
+
+
+@pytest.fixture
+def invitation_repository(invitations_table: Any) -> InvitationRepository:
+    """回傳使用 moto 資料表的邀請儲存庫。"""
+    return InvitationRepository(invitations_table)
+
+
+@pytest.fixture
+def invitation_service(
+    invitation_repository: InvitationRepository,
+    inviter: FakeInviter,
+    budget: EmailBudget,
+    clock: FakeClock,
+) -> InvitationService:
+    """回傳以假邀請元件組成的邀請服務。"""
+    return InvitationService(
+        invitation_repository, inviter, budget, clock=clock
+    )
+
+
+@pytest.fixture
 def archives(s3_client: Any) -> ArchiveStore:
     """回傳使用 moto bucket 的 zip 儲存空間。"""
     return ArchiveStore(s3_client, ARCHIVE_BUCKET)
@@ -153,6 +250,7 @@ def settings() -> ServerlessSettings:
         jobs_table=JOBS_TABLE,
         archive_bucket=ARCHIVE_BUCKET,
         usage_table=USAGE_TABLE,
+        invitations_table=INVITATIONS_TABLE,
         x_api_bearer_token_parameter=TOKEN_PARAMETER,
         worker_function="xmd-worker",
         retries=0,

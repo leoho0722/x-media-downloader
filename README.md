@@ -8,6 +8,7 @@
 - **第一版：CLI**（`xmd`）
 - **第二版：AWS Lambda（Serverless）+ Web 介面**，下載結果打包成 zip 並提供限時下載連結
 - Web 介面採用 **LeoKit Design System**，以 **Cognito 邀請制登入**（密碼或 passkey），每人每日有下載工作上限
+- 管理員可以在網頁上**邀請使用者**：邀請信附上臨時密碼與登入網址，寄信額度用完時自動排到隔天寄送
 - **XMDLogger**：以正體中文輸出 log，terminal 為易讀文字、CloudWatch 為可查詢的 JSON
 
 ## 畫質選擇規則
@@ -115,6 +116,13 @@ flowchart LR
     WorkerFn -->|上傳 zip| Archive[("S3<br/>zip（lifecycle 1 天）")]
     WorkerFn -->|更新狀態| DDB
     ApiFn -.->|presigned URL| Archive
+    ApiFn -->|"邀請（管理員）"| Invites[("DynamoDB<br/>邀請（TTL）")]
+    ApiFn -->|AdminCreateUser| Cognito
+    Cognito -->|寄信前| MessageFn["自訂訊息 Lambda<br/>附網址的邀請信"]
+    MessageFn -->|記錄寄信數量| Usage
+    Schedule["EventBridge<br/>每小時"] --> SenderFn["排程寄送 Lambda"]
+    SenderFn -->|到期的邀請| Invites
+    SenderFn -->|AdminCreateUser| Cognito
 ```
 
 流程：
@@ -124,11 +132,19 @@ flowchart LR
 3. Worker Lambda 從 SSM 讀取 Bearer Token，重用第一版的下載流程（`service.run_download`）把媒體下載到 `/tmp`，打包成 zip 上傳 S3，最後更新工作狀態。
 4. Web 介面輪詢 `GET /api/jobs/{job_id}`（間隔 2 秒起逐步拉長到 10 秒）；完成後取得 zip 的 presigned 下載連結。每位使用者只能查詢自己的工作。
 
+邀請使用者（管理員）：
+
+1. 管理員在 Web 介面輸入電子郵件，API Lambda 以 Cognito `AdminCreateUser` 建立帳號，Cognito 寄出邀請信；已經有帳號但還沒完成首次登入的人會重寄邀請信（產生新的臨時密碼）。
+2. Cognito 寄信前會呼叫自訂訊息 Lambda：它把邀請信換成附上登入網址的中文信件，並記錄今天寄出的信件數量（邀請信、驗證碼、忘記密碼的信都算在內）。
+3. Cognito 內建的寄信功能每個 AWS 帳號每天最多 50 封。寄信前先確認今天的額度，**額度用完時把其餘的邀請排到隔天（台灣時間零點）之後寄送**；排程 Lambda 每小時執行一次，依邀請的先後順序寄出到期的邀請，額度再次用完時其餘的繼續排程。
+4. Cognito 的額度何時重置沒有公開說明；若本地計數還有額度、Cognito 卻回報已用完，會在一小時後重試，直到寄出為止。
+
 | 項目 | 設計 |
 | --- | --- |
 | 部署 | AWS SAM（`template.yaml`），以 Makefile + uv 依 `uv.lock` 建置 |
 | Lambda | Python 3.14、arm64（Graviton） |
 | 登入 | Cognito User Pool（Essentials 方案）邀請制：只有管理員能建立帳號；以密碼或 passkey 登入，最長維持 30 天 |
+| 邀請 | `admins` 群組的使用者可以在網頁邀請；一次最多 10 位；寄信額度用完時排到隔天自動寄送 |
 | 用量限制 | 每人每日 20 個下載工作（`Asia/Taipei` 零點重置，超過回應 `429`）；整個 API 另有每秒 5 次、瞬間 10 次的流量上限 |
 | 單次上限 | 每個工作最多 20 則推文 |
 | 保留期限 | zip 檔與工作紀錄保留 1 天；下載連結有效 1 小時（每次查詢會重新簽發） |
@@ -157,15 +173,16 @@ flowchart LR
 
    Cognito 登入頁使用前綴網域 `xmd-<帳號 ID>.auth.<區域>.amazoncognito.com`；同一個帳號與區域要部署第二份 stack 時，請以 `AuthDomainPrefix` 指定其他前綴。
 
-3. 邀請使用者（可一次多位）：
+3. 設定第一位管理員（只需要做一次）：
 
    ```bash
-   scripts/invite-user.sh alice@example.com bob@example.com
+   scripts/invite-user.sh you@example.com   # 邀請自己，收信後完成首次登入
+   scripts/add-admin.sh you@example.com     # 加入 admins 群組
    ```
 
-   Cognito 會寄出含臨時密碼的邀請信（信中不含網址，請另外提供 Web 網址）。使用者首次登入時設定新密碼，之後可以在 Web 介面按「新增 passkey」，改用 Face ID、Touch ID 等方式登入。
+   重新登入 Web 介面後，頁面下方會出現「邀請使用者」。
 
-4. 開啟 Web 網址，登入後貼上推文網址即可下載。
+4. 之後在 Web 介面邀請使用者即可：邀請信會附上臨時密碼與登入網址。使用者首次登入時設定新密碼，之後可以按「新增 passkey」，改用 Face ID、Touch ID 等方式登入。臨時密碼 7 天內有效，過期時在邀請清單按「重新寄送」。
 
 可在部署時覆寫的參數（`sam deploy --parameter-overrides`）：
 
@@ -175,7 +192,8 @@ flowchart LR
 | `AuthDomainPrefix` | 空白（`xmd-<帳號 ID>`） | Cognito 登入頁的前綴網域，同一區域內不可重複 |
 | `ExtraCallbackUrl` | 空白 | 額外允許的登入回呼網址，例如 CloudFront 的自訂網域 `https://dl.example.com/` |
 | `DailyJobLimit` | `20` | 每位使用者每天可建立的下載工作數量 |
-| `QuotaTimezone` | `Asia/Taipei` | 每日配額的時區，每天零點重置 |
+| `QuotaTimezone` | `Asia/Taipei` | 每日配額與寄信額度的時區，每天零點重置 |
+| `EmailDailyLimit` | `50` | Cognito 每天可以寄出的信件數量；調低可保留額度給忘記密碼等信件 |
 | `ApiRateLimit` / `ApiBurstLimit` | `5` / `10` | 整個 API 的每秒請求數與瞬間請求數上限（所有使用者共用） |
 | `MaxTweetsPerJob` | `20` | 每個工作最多推文數 |
 | `ArchiveRetentionDays` | `1` | zip 檔與工作紀錄保留天數 |
@@ -198,6 +216,7 @@ flowchart LR
 - 以 Authorization Code + PKCE（S256）導向 Cognito managed login（正體中文介面），`state` 與 code verifier 暫存在 `sessionStorage`，導回後立即從網址清除授權碼。
 - token 存在 `localStorage`：ID token 每小時到期，到期前以 refresh token 自動換新；refresh token 30 天後失效，需要重新登入。API 回 `401` 時會先換新 token 重試一次。
 - 登出時撤銷 refresh token、清除本機 token，並導向 Cognito 登出頁清除登入頁的 session。
+- 管理員（ID token 的 `cognito:groups` 含 `admins`）會多出「邀請使用者」卡片：輸入電子郵件寄出邀請、查看今天剩餘的寄信額度，以及最近的邀請與狀態（已寄出、排程中、已有帳號、失敗），已寄出或失敗的邀請可以「重新寄送」。是否為管理員由 API 依驗證過的 token 判斷，前端只用來決定是否顯示。
 - 因為 token 存在 `localStorage`，頁面以 Content-Security-Policy 限制只能載入本站的程式與樣式，並只允許連線到本站與 Cognito。
 
 `web/config.json` 由部署腳本產生、不進版控，格式見 `web/config.example.json`。
@@ -226,6 +245,23 @@ scripts/update-leokit.sh v0.2.0   # 省略參數則重新建置 VERSION 記錄�
 ```
 
 `GET /api/quota`：查詢今天的配額（不會扣除），格式同上方的 `quota`。
+
+`POST /api/invitations`（限 `admins` 群組，其他人回應 `403`）：邀請使用者，一次最多 10 位；電子郵件會轉成小寫並去除重複。每一位的 `status` 為 `sent`（已寄出）、`queued`（排程中，`send_after` 之後寄出）、`exists`（已經完成註冊）或 `failed`（無法寄出，原因在 `error`）。
+
+```json
+{"emails": ["friend@example.com"]}
+```
+
+```json
+{
+  "invitations": [
+    {"email": "friend@example.com", "status": "queued", "send_after": "2026-09-28T00:00:00+08:00", "sent_at": null, "error": null, "…": "…"}
+  ],
+  "email_quota": {"limit": 50, "used": 50, "remaining": 0, "resets_at": "2026-09-28T00:00:00+08:00"}
+}
+```
+
+`GET /api/invitations`（限 `admins` 群組）：列出最近的邀請（新的在前）與今天的寄信額度，格式同上。
 
 `GET /api/jobs/{job_id}`：查詢自己的工作（別人的工作一律回應 `404`）。`status` 為 `pending`、`running`、`succeeded` 或 `failed`；成功時附上 `download_url` 與 `download_expires_at`。
 
@@ -298,7 +334,10 @@ fields @timestamp, level_label, logger, message
 | `serverless/api.py` | 第二版 API Lambda：確認登入身分、建立／查詢工作、查詢配額 |
 | `serverless/worker.py` | 第二版 Worker Lambda：下載、打包 zip、上傳 S3 |
 | `serverless/jobs.py` | 下載工作模型與 DynamoDB 儲存庫 |
-| `serverless/usage.py` | 每人每日配額（DynamoDB 條件式計數） |
+| `serverless/usage.py` | 每人每日配額（DynamoDB 條件式計數）與 Cognito 的每日寄信額度 |
+| `serverless/invitations.py` | 邀請使用者：Cognito 建立帳號／重寄、寄信額度用完時排程 |
+| `serverless/messages.py` | Cognito 自訂訊息 Lambda：附網址的邀請信、記錄寄信數量 |
+| `serverless/invitation_sender.py` | 排程 Lambda：每小時寄出到期的邀請 |
 | `serverless/archive.py` | zip 打包、S3 上傳與 presigned URL |
 | `web/` | 第二版 Web 介面（LeoKit Design System，原生 JS） |
 | `template.yaml` | 第二版 AWS 基礎設施（SAM） |
@@ -309,6 +348,7 @@ fields @timestamp, level_label, logger, message
 - **Bearer Token 不外洩**：Provider 與下載器共用同一個 `httpx.AsyncClient`，但 Token 只加在 X API 請求上，不會送到媒體 CDN。
 - **個別失敗不中斷整批**：找不到的推文、下載失敗的檔案會列在報告中；只有認證失敗、速率限制等影響整批的錯誤才會中止。
 - **配額不會超用**：每日配額以 DynamoDB 的條件式更新計數，同時送出的請求也不會超過上限；工作無法啟動時退回配額。
+- **邀請不會因寄信額度而遺失**：額度用完時邀請會保存在 DynamoDB 並排程寄送；自訂訊息 Lambda 的任何錯誤都只記錄 log，不會讓 Cognito 的寄信（例如忘記密碼）失敗。
 - **Worker 不重複執行**：以 DynamoDB 條件式更新確保同一工作只處理一次，並關閉 Lambda 非同步呼叫的自動重試，避免重複消耗 X API 額度。
 
 ## 開發

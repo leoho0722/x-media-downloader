@@ -6,10 +6,13 @@
   ``{"urls": ["https://x.com/..."], "include_quoted": false}``。
 - ``GET /api/jobs/{job_id}``：查詢工作狀態；完成後附上 zip 下載連結。
 - ``GET /api/quota``：查詢今天剩餘的下載工作數量。
+- ``GET /api/invitations``：列出最近的邀請與今天的寄信額度（限管理員）。
+- ``POST /api/invitations``：邀請使用者，body 為
+  ``{"emails": ["someone@example.com"]}``（限管理員）。
 
 登入驗證由 API Gateway 的 Cognito authorizer 處理，使用者身分從
 ``requestContext.authorizer.claims`` 取得；每人只能查詢自己的工作，
-且每日可建立的工作數量有上限。
+且每日可建立的工作數量有上限。屬於 ``admins`` 群組的使用者是管理員。
 """
 
 import base64
@@ -25,6 +28,12 @@ from x_media_downloader.logger import get_logger, log_context
 from x_media_downloader.serverless import aws
 from x_media_downloader.serverless.archive import ArchiveStore
 from x_media_downloader.serverless.config import ServerlessSettings
+from x_media_downloader.serverless.invitations import (
+    EMAIL_PATTERN,
+    InvitationService,
+    InvitationStatus,
+    normalize_email,
+)
 from x_media_downloader.serverless.jobs import (
     Clock,
     Job,
@@ -43,6 +52,12 @@ logger = get_logger("api")
 
 JOB_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
 """工作 ID 的格式（UUID4 的十六進位字串）。"""
+
+ADMIN_GROUP = "admins"
+"""管理員所屬的 Cognito 群組；需與 SAM template 的 AdminGroup 一致。"""
+
+MAX_INVITES_PER_REQUEST = 10
+"""每次最多邀請的人數，讓請求在 API Gateway 的逾時內完成。"""
 
 RESPONSE_HEADERS = {
     "Content-Type": "application/json; charset=utf-8",
@@ -97,6 +112,9 @@ class ApiDependencies:
     usage: UsageRepository
     """每人每日用量的儲存庫。"""
 
+    invitations: InvitationService
+    """邀請使用者的服務。"""
+
     archives: ArchiveStore
     """zip 檔的儲存空間，用來簽發下載連結。"""
 
@@ -132,6 +150,7 @@ def handler(event: Mapping[str, Any], context: object) -> Response:
         settings=config,
         repository=aws.job_repository(),
         usage=aws.usage_repository(),
+        invitations=aws.invitation_service(),
         archives=aws.archive_store(),
         launcher=LambdaWorkerLauncher(
             aws.lambda_client(), config.worker_function
@@ -146,7 +165,8 @@ def handle_request(
 ) -> Response:
     """確認使用者身分後，依 HTTP 方法與路徑分派請求。"""
     method, resource = event.get("httpMethod"), event.get("resource")
-    user = _user_id(event)
+    claims = _claims(event)
+    user = _user_id(claims)
     if user is None:
         # 正常情況下 Cognito authorizer 會先擋下未登入的請求。
         logger.warning("請求沒有使用者身分", method=method, resource=resource)
@@ -163,6 +183,8 @@ def handle_request(
                 case ("GET", "/api/quota"):
                     quota = dependencies.usage.current(user)
                     return _response(200, quota.to_payload())
+                case ("GET" | "POST", "/api/invitations"):
+                    return _handle_invitations(event, dependencies, claims)
                 case _:
                     logger.warning(
                         "找不到 API 路徑", method=method, resource=resource
@@ -173,12 +195,33 @@ def handle_request(
             return _response(400, {"message": str(exc), **exc.details})
 
 
-def _user_id(event: Mapping[str, Any]) -> str | None:
-    """從 Cognito authorizer 的 claims 取出使用者 ID（``sub``）。"""
+def _claims(event: Mapping[str, Any]) -> Mapping[str, Any]:
+    """取出 Cognito authorizer 驗證過的 ID token claims。"""
     context = event.get("requestContext") or {}
-    claims = (context.get("authorizer") or {}).get("claims") or {}
+    claims = (context.get("authorizer") or {}).get("claims")
+    return claims if isinstance(claims, Mapping) else {}
+
+
+def _user_id(claims: Mapping[str, Any]) -> str | None:
+    """從 claims 取出使用者 ID（``sub``）。"""
     sub = claims.get("sub")
     return sub if isinstance(sub, str) and sub else None
+
+
+def _is_admin(claims: Mapping[str, Any]) -> bool:
+    """使用者是否屬於管理員群組。
+
+    ``cognito:groups`` 經 API Gateway 傳入時是字串（例如 ``admins`` 或
+    ``[admins other]``），直接呼叫時則可能是清單，兩種格式都接受。
+    """
+    groups = claims.get("cognito:groups")
+    if isinstance(groups, str):
+        names = re.split(r"[\s,]+", groups.strip("[]"))
+    elif isinstance(groups, list):
+        names = [str(group) for group in groups]
+    else:
+        names = []
+    return ADMIN_GROUP in names
 
 
 def _create_job(
@@ -271,6 +314,76 @@ def _get_job(
             now + timedelta(seconds=expires_in)
         ).isoformat()
     return _response(200, payload)
+
+
+def _handle_invitations(
+    event: Mapping[str, Any],
+    dependencies: ApiDependencies,
+    claims: Mapping[str, Any],
+) -> Response:
+    """確認是管理員後，列出或建立邀請。"""
+    method = event.get("httpMethod")
+    if not _is_admin(claims):
+        logger.warning("非管理員嘗試使用邀請功能", method=method)
+        return _response(403, {"message": "只有管理員可以邀請使用者"})
+    if method == "POST":
+        return _create_invitations(event, dependencies, claims)
+    return _list_invitations(dependencies)
+
+
+def _list_invitations(dependencies: ApiDependencies) -> Response:
+    """回應最近的邀請與今天的寄信額度。"""
+    service = dependencies.invitations
+    return _response(
+        200,
+        {
+            "invitations": [i.to_payload() for i in service.recent()],
+            "email_quota": service.email_quota().to_payload(),
+        },
+    )
+
+
+def _create_invitations(
+    event: Mapping[str, Any],
+    dependencies: ApiDependencies,
+    claims: Mapping[str, Any],
+) -> Response:
+    """邀請使用者；今天的寄信額度用完時，其餘的排到之後寄送。"""
+    emails = _json_body(event).get("emails")
+    if (
+        not isinstance(emails, list)
+        or not all(isinstance(email, str) for email in emails)
+        or not any(email.strip() for email in emails)
+    ):
+        raise BadRequestError("請提供至少一個電子郵件（emails）")
+    # 去除空白與重複，保留輸入順序。
+    normalized = list(
+        dict.fromkeys(filter(None, map(normalize_email, emails)))
+    )
+    invalid = [e for e in normalized if not EMAIL_PATTERN.fullmatch(e)]
+    if invalid:
+        raise BadRequestError(
+            f"不是有效的電子郵件：{'、'.join(invalid)}", invalid=invalid
+        )
+    if len(normalized) > MAX_INVITES_PER_REQUEST:
+        raise BadRequestError(f"每次最多邀請 {MAX_INVITES_PER_REQUEST} 位")
+
+    inviter = str(claims.get("email") or claims.get("sub"))
+    service = dependencies.invitations
+    invitations = service.invite(normalized, invited_by=inviter)
+    logger.info(
+        "已處理邀請",
+        count=len(invitations),
+        sent=sum(i.status is InvitationStatus.SENT for i in invitations),
+        queued=sum(i.status is InvitationStatus.QUEUED for i in invitations),
+    )
+    return _response(
+        200,
+        {
+            "invitations": [i.to_payload() for i in invitations],
+            "email_quota": service.email_quota().to_payload(),
+        },
+    )
 
 
 def _json_body(event: Mapping[str, Any]) -> dict[str, Any]:

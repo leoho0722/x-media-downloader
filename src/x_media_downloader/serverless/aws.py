@@ -11,8 +11,13 @@ from botocore.config import Config
 from x_media_downloader.logger import configure_logging
 from x_media_downloader.serverless.archive import ArchiveStore
 from x_media_downloader.serverless.config import ServerlessSettings
+from x_media_downloader.serverless.invitations import (
+    CognitoInviter,
+    InvitationRepository,
+    InvitationService,
+)
 from x_media_downloader.serverless.jobs import JobRepository
-from x_media_downloader.serverless.usage import UsageRepository
+from x_media_downloader.serverless.usage import EmailBudget, UsageRepository
 
 S3_CONFIG = Config(
     signature_version="s3v4", s3={"addressing_style": "virtual"}
@@ -56,6 +61,49 @@ def usage_repository() -> UsageRepository:
 
 
 @cache
+def email_budget() -> EmailBudget:
+    """回傳 Cognito 的每日寄信額度。"""
+    config = settings()
+    table = boto3.resource("dynamodb").Table(config.usage_table)
+    return EmailBudget(
+        table,
+        limit=config.email_daily_limit,
+        timezone=ZoneInfo(config.quota_timezone),
+    )
+
+
+@cache
+def invitation_service() -> InvitationService:
+    """回傳邀請使用者的服務。"""
+    config = settings()
+    if not config.user_pool_id:
+        raise RuntimeError("未設定 XMD_USER_POOL_ID")
+    table = boto3.resource("dynamodb").Table(config.invitations_table)
+    return InvitationService(
+        InvitationRepository(table),
+        CognitoInviter(cognito_client(), config.user_pool_id),
+        email_budget(),
+    )
+
+
+@cache
+def cognito_client() -> Any:
+    """回傳 Cognito User Pool 的 client。"""
+    return boto3.client("cognito-idp")
+
+
+@cache
+def web_url() -> str:
+    """從 SSM Parameter Store 讀取 Web 網址（寫在邀請信中）。"""
+    name = settings().web_url_parameter
+    if not name:
+        raise RuntimeError("未設定 XMD_WEB_URL_PARAMETER")
+    response = boto3.client("ssm").get_parameter(Name=name)
+    url: str = response["Parameter"]["Value"]
+    return url
+
+
+@cache
 def archive_store() -> ArchiveStore:
     """回傳 zip 檔的 S3 儲存空間。"""
     return ArchiveStore(
@@ -86,6 +134,10 @@ def reset() -> None:
         setup_logging,
         job_repository,
         usage_repository,
+        email_budget,
+        invitation_service,
+        cognito_client,
+        web_url,
         archive_store,
         lambda_client,
         bearer_token,

@@ -1,10 +1,13 @@
-"""每位使用者每日可建立的下載工作數量。"""
+"""每日用量：每位使用者可建立的下載工作數量，以及 Cognito 的寄信數量。"""
 
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, tzinfo
 from typing import Any
 
 from x_media_downloader.serverless.jobs import Clock, utc_now
+
+EMAIL_USAGE_ID = "cognito-email"
+"""記錄 Cognito 寄信數量時使用的計數對象；不會與使用者 ID（UUID）重複。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,12 +143,82 @@ class UsageRepository:
 
     def _today(self) -> tuple[str, datetime]:
         """回傳配額時區的今天日期，以及隔天零點。"""
-        now = self._clock().astimezone(self._timezone)
-        tomorrow = now.date() + timedelta(days=1)
-        resets_at = datetime.combine(tomorrow, time(), tzinfo=self._timezone)
-        return now.date().isoformat(), resets_at
+        return quota_day(self._clock(), self._timezone)
+
+
+class EmailBudget:
+    """Cognito 內建寄信功能的每日額度。
+
+    Cognito 以預設方式寄信時，每個 AWS 帳號每天最多只能寄 50 封（邀請信、
+    驗證碼與忘記密碼的信都算在內）。自訂訊息 Lambda 每寄一封信就記錄一次，
+    邀請服務寄信前先確認今天還有額度；計數與使用者的配額存在同一個資料表，
+    並依配額時區換日。
+    """
+
+    def __init__(
+        self,
+        table: Any,
+        *,
+        limit: int,
+        timezone: tzinfo,
+        clock: Clock = utc_now,
+    ) -> None:
+        """建立寄信額度。
+
+        Args:
+            table: boto3 的 DynamoDB ``Table`` 資源（每日用量資料表）。
+            limit: 每天可以寄出的信件數量。
+            timezone: 判斷「今天」使用的時區。
+            clock: 回傳目前時間的函式。
+        """
+        self._table = table
+        self._limit = limit
+        self._timezone = timezone
+        self._clock = clock
+
+    def record(self) -> int:
+        """記錄寄出一封信。
+
+        Returns:
+            今天已經寄出的信件數量。
+        """
+        day, resets_at = quota_day(self._clock(), self._timezone)
+        response = self._table.update_item(
+            Key={"usage_key": _usage_key(EMAIL_USAGE_ID, day)},
+            UpdateExpression=(
+                "ADD email_count :one "
+                "SET user_id = :user, #day = :day, expires_at = :expires"
+            ),
+            ExpressionAttributeNames={"#day": "day"},
+            ExpressionAttributeValues={
+                ":one": 1,
+                ":user": EMAIL_USAGE_ID,
+                ":day": day,
+                ":expires": int((resets_at + timedelta(days=1)).timestamp()),
+            },
+            ReturnValues="UPDATED_NEW",
+        )
+        return int(response["Attributes"]["email_count"])
+
+    def status(self) -> Quota:
+        """回傳今天的寄信額度狀態。"""
+        day, resets_at = quota_day(self._clock(), self._timezone)
+        response = self._table.get_item(
+            Key={"usage_key": _usage_key(EMAIL_USAGE_ID, day)},
+            ConsistentRead=True,
+        )
+        sent = int(response.get("Item", {}).get("email_count", 0))
+        return Quota(self._limit, min(sent, self._limit), resets_at)
+
+
+def quota_day(now: datetime, timezone: tzinfo) -> tuple[str, datetime]:
+    """回傳 ``now`` 在配額時區的日期，以及配額重置的時間（隔天零點）。"""
+    local = now.astimezone(timezone)
+    tomorrow = local.date() + timedelta(days=1)
+    resets_at = datetime.combine(tomorrow, time(), tzinfo=timezone)
+    return local.date().isoformat(), resets_at
 
 
 def _usage_key(user_id: str, day: str) -> str:
-    """回傳使用者某一天的計數鍵。"""
+    """回傳計數對象某一天的計數鍵。"""
     return f"{user_id}#{day}"

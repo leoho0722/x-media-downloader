@@ -4,12 +4,18 @@
 LAMBDA_PLATFORM := aarch64-manylinux2014
 LAMBDA_PYTHON := 3.14
 
-.PHONY: build-ApiFunction build-WorkerFunction
+FUNCTIONS := ApiFunction WorkerFunction CustomMessageFunction \
+	InvitationSenderFunction
 
-build-ApiFunction build-WorkerFunction:
+.PHONY: $(addprefix build-,$(FUNCTIONS))
+
+$(addprefix build-,$(FUNCTIONS)):
 	uv export --quiet --frozen --no-dev --extra aws --no-editable \
 		--no-header --output-file "$(ARTIFACTS_DIR)/requirements.txt"
+	# 本專案的 wheel 一律重新建置：uv 預設只在 pyproject.toml 變更時才重建，
+	# 否則會沿用快取中舊版的程式碼。
 	uv pip install --no-installer-metadata --no-compile-bytecode \
+		--refresh-package x-media-downloader \
 		--python-platform $(LAMBDA_PLATFORM) \
 		--python $(LAMBDA_PYTHON) \
 		--target "$(ARTIFACTS_DIR)" \

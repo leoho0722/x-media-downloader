@@ -2,8 +2,8 @@ AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >-
   X 媒體下載器第二版：CloudFront + S3 靜態網頁、Cognito 邀請制登入
-  （密碼 + passkey）、API Gateway、Lambda（Python 3.14 / arm64）、
-  DynamoDB 與 S3。
+  （密碼 + passkey，管理員可在網頁邀請使用者）、API Gateway、
+  Lambda（Python 3.14 / arm64）、DynamoDB 與 S3。
 
 Parameters:
   BearerTokenParameterName:
@@ -35,7 +35,15 @@ Parameters:
   QuotaTimezone:
     Type: String
     Default: Asia/Taipei
-    Description: 計算每日配額的時區（IANA 名稱），每天零點重置。
+    Description: 計算每日配額與寄信額度的時區（IANA 名稱），每天零點重置。
+  EmailDailyLimit:
+    Type: Number
+    Default: 50
+    MinValue: 1
+    Description: >-
+      Cognito 每天可以寄出的信件數量（內建寄信功能每個 AWS 帳號每天 50 封，
+      邀請信、驗證碼與忘記密碼的信都算在內）；超過的邀請排到隔天寄送。
+      調低可保留額度給忘記密碼等信件。
   ApiRateLimit:
     Type: Number
     Default: 5
@@ -99,6 +107,9 @@ Globals:
         XMD_JOBS_TABLE: !Ref JobsTable
         XMD_ARCHIVE_BUCKET: !Ref ArchiveBucket
         XMD_USAGE_TABLE: !Ref UsageTable
+        XMD_INVITATIONS_TABLE: !Ref InvitationsTable
+        XMD_QUOTA_TIMEZONE: !Ref QuotaTimezone
+        XMD_EMAIL_DAILY_LIMIT: !Ref EmailDailyLimit
         XMD_X_API_BEARER_TOKEN_PARAMETER: !Sub "/${BearerTokenParameterName}"
         XMD_MAX_TWEETS_PER_JOB: !Ref MaxTweetsPerJob
         XMD_DOWNLOAD_URL_EXPIRES: !Ref DownloadUrlExpiresSeconds
@@ -136,6 +147,22 @@ Resources:
           AttributeType: S
       KeySchema:
         - AttributeName: usage_key
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  InvitationsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: email
+          AttributeType: S
+      KeySchema:
+        - AttributeName: email
           KeyType: HASH
       TimeToLiveSpecification:
         AttributeName: expires_at
@@ -208,7 +235,9 @@ Resources:
         RecoveryMechanisms:
           - Name: verified_email
             Priority: 1
-      # 邀請制：只有管理員能建立帳號（見 scripts/invite-user.sh）。
+      # 邀請制：只有管理員能建立帳號（Web 介面或 scripts/invite-user.sh）。
+      # 邀請信由 CustomMessageFunction 換成附上網址的內容；下方範本只在
+      # 它無法產生內容時使用。
       AdminCreateUserConfig:
         AllowAdminCreateUserOnly: true
         InviteMessageTemplate:
@@ -241,6 +270,14 @@ Resources:
             - !Sub "xmd-${AWS::AccountId}"
             - !Ref AuthDomainPrefix
       WebAuthnUserVerification: preferred
+
+  AdminGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      UserPoolId: !Ref UserPool
+      # 需與 serverless/api.py 的 ADMIN_GROUP 一致。
+      GroupName: admins
+      Description: 可以在 Web 介面邀請使用者的管理員。
 
   UserPoolDomain:
     Type: AWS::Cognito::UserPoolDomain
@@ -302,6 +339,83 @@ Resources:
       ClientId: !Ref UserPoolClient
       UseCognitoProvidedValues: true
 
+  # 邀請信中的登入網址。UserPool 若直接參照 CloudFront 網址會造成循環相依
+  # （UserPool → CloudFront → API → UserPool），因此寫進 SSM 參數，
+  # 由 CustomMessageFunction 執行時讀取。
+  WebUrlParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/${AWS::StackName}/web-url"
+      Type: String
+      Description: X 媒體下載器的 Web 網址（寫在邀請信中）。
+      Value: !If
+        - HasExtraCallbackUrl
+        - !Ref ExtraCallbackUrl
+        - !Sub "https://${Distribution.DomainName}/"
+
+  CustomMessageFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+    Properties:
+      Description: 產生附上網址的邀請信，並記錄 Cognito 的寄信數量。
+      CodeUri: .
+      Handler: x_media_downloader.serverless.messages.handler
+      MemorySize: 256
+      # Cognito 最多等待 5 秒。
+      Timeout: 5
+      Environment:
+        Variables:
+          # 只寫參數名稱、不參照 WebUrlParameter，避免循環相依。
+          XMD_WEB_URL_PARAMETER: !Sub "/${AWS::StackName}/web-url"
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref UsageTable
+        - SSMParameterReadPolicy:
+            ParameterName: !Sub "${AWS::StackName}/web-url"
+      Events:
+        CognitoCustomMessage:
+          Type: Cognito
+          Properties:
+            UserPool: !Ref UserPool
+            Trigger: CustomMessage
+
+  InvitationSenderFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+    Properties:
+      Description: 每小時寄出已到寄送時間的排程邀請。
+      CodeUri: .
+      Handler: x_media_downloader.serverless.invitation_sender.handler
+      MemorySize: 256
+      Timeout: 300
+      Environment:
+        Variables:
+          XMD_USER_POOL_ID: !Ref UserPool
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref InvitationsTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref UsageTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - cognito-idp:AdminCreateUser
+                - cognito-idp:AdminGetUser
+              Resource: !GetAtt UserPool.Arn
+      # 失敗時不自動重試，交給下一次排程處理，避免重複寄信。
+      EventInvokeConfig:
+        MaximumRetryAttempts: 0
+      Events:
+        Hourly:
+          Type: Schedule
+          Properties:
+            # 每小時第 5 分鐘（UTC）執行；排到隔天的邀請會在台灣時間
+            # 零點後的第一次執行寄出。
+            Schedule: cron(5 * * * ? *)
+            Description: 寄出已到寄送時間的排程邀請
+
   # ── API 與 Lambda ─────────────────────────────────────────
 
   DownloaderApi:
@@ -331,27 +445,45 @@ Resources:
           StatusCode: 429
           ResponseTemplates:
             application/json: '{"message": "請求太頻繁，請稍後再試"}'
+        # API Gateway 自己回應的 403（例如路徑不存在），改成中文訊息。
+        MISSING_AUTHENTICATION_TOKEN:
+          StatusCode: 404
+          ResponseTemplates:
+            application/json: '{"message": "找不到此 API 路徑"}'
+        ACCESS_DENIED:
+          StatusCode: 403
+          ResponseTemplates:
+            application/json: '{"message": "沒有權限執行這個操作"}'
 
   ApiFunction:
     Type: AWS::Serverless::Function
     Metadata:
       BuildMethod: makefile
     Properties:
-      Description: 建立與查詢下載工作。
+      Description: 建立與查詢下載工作、邀請使用者。
       CodeUri: .
       Handler: x_media_downloader.serverless.api.handler
       MemorySize: 256
-      Timeout: 10
+      # 一次邀請多位使用者時需要依序呼叫 Cognito；API Gateway 最多等 29 秒。
+      Timeout: 29
       Environment:
         Variables:
           XMD_WORKER_FUNCTION: !Ref WorkerFunction
           XMD_DAILY_JOB_LIMIT: !Ref DailyJobLimit
-          XMD_QUOTA_TIMEZONE: !Ref QuotaTimezone
+          XMD_USER_POOL_ID: !Ref UserPool
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref JobsTable
         - DynamoDBCrudPolicy:
             TableName: !Ref UsageTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref InvitationsTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - cognito-idp:AdminCreateUser
+                - cognito-idp:AdminGetUser
+              Resource: !GetAtt UserPool.Arn
         # 簽發 presigned URL 的角色本身需要讀取權限。
         - S3ReadPolicy:
             BucketName: !Ref ArchiveBucket
@@ -376,6 +508,18 @@ Resources:
             RestApiId: !Ref DownloaderApi
             Path: /api/quota
             Method: get
+        ListInvitations:
+          Type: Api
+          Properties:
+            RestApiId: !Ref DownloaderApi
+            Path: /api/invitations
+            Method: get
+        CreateInvitations:
+          Type: Api
+          Properties:
+            RestApiId: !Ref DownloaderApi
+            Path: /api/invitations
+            Method: post
 
   WorkerFunction:
     Type: AWS::Serverless::Function

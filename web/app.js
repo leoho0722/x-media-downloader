@@ -9,6 +9,15 @@ const JOBS_API = "/api/jobs";
 /** 查詢今天剩餘配額的 API 路徑。 */
 const QUOTA_API = "/api/quota";
 
+/** 邀請使用者的 API 路徑（限管理員）。 */
+const INVITATIONS_API = "/api/invitations";
+
+/** 每次最多邀請的人數，需與後端設定一致。 */
+const MAX_INVITES = 10;
+
+/** 電子郵件的基本格式；詳細驗證交給伺服器與 Cognito。 */
+const EMAIL_PATTERN = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+
 /** 登入、登出後導回的網址；需與 Cognito app client 的 callback URL 一致。 */
 const REDIRECT_URI = `${window.location.origin}/`;
 
@@ -38,6 +47,14 @@ const STATUS_BADGES = {
   failed: { label: "失敗", tone: "danger", icon: "alert" },
 };
 
+/** 各種邀請狀態對應的 Badge。 */
+const INVITATION_BADGES = {
+  sent: { label: "已寄出", tone: "success", icon: "check" },
+  queued: { label: "排程中", tone: "warning", icon: "clock" },
+  exists: { label: "已有帳號", tone: "neutral", icon: "user" },
+  failed: { label: "失敗", tone: "danger", icon: "alert" },
+};
+
 /** 追蹤系統深色模式的媒體查詢；主題一律跟隨系統，不另做切換器。 */
 const darkScheme = window.matchMedia("(prefers-color-scheme: dark)");
 
@@ -48,8 +65,8 @@ const timeFormat = new Intl.DateTimeFormat("zh-TW", {
   hourCycle: "h23",
 });
 
-/** 顯示配額重置時間用的格式（含日期）。 */
-const resetFormat = new Intl.DateTimeFormat("zh-TW", {
+/** 顯示日期與時間用的格式（例如配額重置、排程寄送的時間）。 */
+const dateTimeFormat = new Intl.DateTimeFormat("zh-TW", {
   month: "numeric",
   day: "numeric",
   hour: "2-digit",
@@ -134,11 +151,11 @@ class FieldSlot {
 }
 
 /**
- * 把輸入內容拆成推文網址清單（每行一個，忽略空行）。
+ * 把輸入內容拆成清單（每行一個，忽略空行）。
  * @param {string} text 使用者輸入的內容。
  * @returns {string[]}
  */
-function parseUrls(text) {
+function parseLines(text) {
   return text
     .split("\n")
     .map((line) => line.trim())
@@ -152,13 +169,16 @@ function parseUrls(text) {
  * @returns {string}
  */
 function errorMessage(status, data) {
+  if (typeof data?.message === "string" && data.message) {
+    return data.message;
+  }
   if (status === 403) {
     return "伺服器拒絕這個請求，請重新整理頁面後再試。";
   }
-  if (status === 429 && !data?.message) {
+  if (status === 429) {
     return "請求太頻繁，請稍後再試。";
   }
-  return data?.message ?? `伺服器發生錯誤（HTTP ${status}），請稍後再試。`;
+  return `伺服器發生錯誤（HTTP ${status}），請稍後再試。`;
 }
 
 /**
@@ -272,6 +292,26 @@ const ui = {
   formBanner: LK.h("div", { class: "form-banner" }),
   /** 今天剩餘配額的說明。 */
   quota: LK.h("span", { id: "quota", class: "quota footnote tabular" }),
+  /** 邀請使用者的電子郵件欄位（限管理員）。 */
+  inviteEmails: new FieldSlot({
+    id: "invite-emails",
+    label: "電子郵件",
+    multiline: true,
+    placeholder: "例：friend@example.com",
+    help: `每行一個電子郵件，一次最多 ${MAX_INVITES} 位。`,
+  }),
+  /** 寄出邀請的按鈕；畫面上的主要按鈕是「開始下載」，這裡用次要樣式。 */
+  inviteSubmit: LK.Button({
+    label: "寄出邀請",
+    type: "submit",
+    variant: "secondary",
+  }),
+  /** 邀請結果提示（Banner）的位置。 */
+  inviteBanner: LK.h("div", { class: "form-banner" }),
+  /** 今天剩餘寄信額度的說明。 */
+  emailQuota: LK.h("span", { id: "email-quota", class: "quota footnote tabular" }),
+  /** 最近邀請清單的位置。 */
+  invitationList: LK.h("div", { id: "invitations", class: "lk-stack" }),
   /** 頁首的位置；登入狀態改變時重建。 */
   appBar: LK.h("div"),
   /** 主要內容的位置；依登入狀態切換。 */
@@ -335,7 +375,16 @@ function showFormBanner(banner) {
  * @param {boolean} busy 是否處理中。
  */
 function setBusy(busy) {
-  const button = ui.submit;
+  setButtonBusy(ui.submit, busy, "開始下載");
+}
+
+/**
+ * 切換按鈕的載入狀態（見 {@link setBusy}）。
+ * @param {HTMLButtonElement} button 要切換的按鈕。
+ * @param {boolean} busy 是否處理中。
+ * @param {string} label 結束後恢復的按鈕文字。
+ */
+function setButtonBusy(button, busy, label) {
   if (busy) {
     button.style.width = `${button.offsetWidth}px`;
     button.setAttribute("aria-busy", "true");
@@ -346,7 +395,7 @@ function setBusy(busy) {
   button.style.removeProperty("width");
   button.removeAttribute("aria-busy");
   button.removeAttribute("aria-label");
-  button.replaceChildren("開始下載");
+  button.replaceChildren(label);
 }
 
 /**
@@ -371,7 +420,7 @@ function setSubmitPrimary(primary) {
  * @returns {null | {urls: string[]}} 驗證通過的內容。
  */
 function validateForm() {
-  const urls = parseUrls(ui.urls.value);
+  const urls = parseLines(ui.urls.value);
 
   let urlsError = "";
   if (urls.length === 0) {
@@ -404,7 +453,7 @@ function renderQuota(quota) {
   const resetsAt = new Date(quota.resets_at);
   ui.quota.textContent = Number.isNaN(resetsAt.getTime())
     ? "今天的下載工作已用完"
-    : `今天的下載工作已用完，${resetFormat.format(resetsAt)} 重置`;
+    : `今天的下載工作已用完，${dateTimeFormat.format(resetsAt)} 重置`;
 }
 
 /** 向伺服器查詢今天剩餘的配額；失敗時只清空顯示，不影響其他操作。 */
@@ -692,6 +741,277 @@ async function handleSubmit(event) {
 }
 
 /**
+ * 在邀請卡片中顯示提示；傳入 `null` 則清除。
+ * @param {null | {tone: string, message: string}} banner 提示內容。
+ */
+function showInviteBanner(banner) {
+  if (banner === null) {
+    ui.inviteBanner.replaceChildren();
+    return;
+  }
+  const icons = { success: "check", danger: "alert", warning: "alert" };
+  ui.inviteBanner.replaceChildren(
+    LK.Banner({ ...banner, icon: icons[banner.tone] ?? "info" }),
+  );
+}
+
+/**
+ * 顯示今天剩餘的寄信額度。
+ * @param {any} quota API 回傳的額度狀態；無法取得時為 `null`。
+ */
+function renderEmailQuota(quota) {
+  if (!quota || !Number.isFinite(quota.remaining)) {
+    ui.emailQuota.textContent = "";
+    return;
+  }
+  if (quota.remaining > 0) {
+    ui.emailQuota.textContent = `今天還可以寄出 ${quota.remaining} 封信`;
+    return;
+  }
+  const resetsAt = new Date(quota.resets_at);
+  ui.emailQuota.textContent = Number.isNaN(resetsAt.getTime())
+    ? "今天的寄信額度已用完"
+    : `今天的寄信額度已用完，${dateTimeFormat.format(resetsAt)} 重置`;
+}
+
+/**
+ * 把 ISO 8601 時間轉成顯示用的文字。
+ * @param {string | null} value 時間字串。
+ * @returns {string}
+ */
+function formatTime(value) {
+  const time = new Date(value ?? "");
+  return Number.isNaN(time.getTime()) ? "" : dateTimeFormat.format(time);
+}
+
+/**
+ * 產生邀請狀態的說明文字。
+ * @param {any} invitation API 回傳的邀請。
+ * @returns {string}
+ */
+function invitationSubtitle(invitation) {
+  switch (invitation.status) {
+    case "sent":
+      return `${formatTime(invitation.sent_at)} 寄出`;
+    case "queued":
+      return invitation.error
+        ? `${sentence(invitation.error)}${formatTime(invitation.send_after)} 後重試`
+        : `今天的寄信額度已用完，${formatTime(invitation.send_after)} 後自動寄出`;
+    case "exists":
+      return "已經完成註冊，不需要邀請";
+    default:
+      return invitation.error ?? "無法寄出邀請";
+  }
+}
+
+/**
+ * 顯示最近的邀請清單。
+ * @param {any[]} invitations API 回傳的邀請（新的在前）。
+ */
+function renderInvitations(invitations) {
+  if (!invitations.length) {
+    ui.invitationList.replaceChildren();
+    return;
+  }
+  const rows = invitations.map((invitation) => {
+    const trailing = [
+      LK.Badge(INVITATION_BADGES[invitation.status] ?? INVITATION_BADGES.failed),
+    ];
+    // 已寄出的可重寄（例如臨時密碼過期）；失敗的可再試一次。
+    if (invitation.status === "sent" || invitation.status === "failed") {
+      trailing.push(
+        LK.Button({
+          label: "重新寄送",
+          variant: "plain",
+          size: "sm",
+          ariaLabel: `重新寄送邀請給 ${invitation.email}`,
+          onClick: () => sendInvitations([invitation.email], false),
+        }),
+      );
+    }
+    return LK.ListRow({
+      title: invitation.email,
+      subtitle: invitationSubtitle(invitation),
+      trailing: LK.h("span", { class: "invite-trail" }, trailing),
+    });
+  });
+  ui.invitationList.replaceChildren(
+    LK.h("h3", { class: "section-title subhead", text: "最近的邀請" }),
+    LK.List({ children: rows }),
+  );
+}
+
+/**
+ * 摘要一次邀請的結果。
+ * @param {any[]} invitations API 回傳的邀請結果。
+ * @returns {{tone: string, message: string}}
+ */
+function inviteSummary(invitations) {
+  const count = (status) =>
+    invitations.filter((invitation) => invitation.status === status);
+  const sent = count("sent");
+  const queued = count("queued");
+  const exists = count("exists");
+  const failed = count("failed");
+  const parts = [];
+  if (sent.length) {
+    parts.push(`已寄出 ${sent.length} 封邀請`);
+  }
+  if (queued.length) {
+    const first = queued
+      .map((invitation) => invitation.send_after)
+      .filter(Boolean)
+      .sort()[0];
+    parts.push(
+      first
+        ? `${queued.length} 封暫時無法寄出，將於 ${formatTime(first)} 後自動寄出`
+        : `${queued.length} 封暫時無法寄出，稍後會自動寄出`,
+    );
+  }
+  if (exists.length) {
+    parts.push(`${exists.length} 位已經有帳號`);
+  }
+  if (failed.length) {
+    parts.push(`${failed.length} 封無法寄出，原因列在下方`);
+  }
+  let tone = "success";
+  if (failed.length) {
+    tone = "danger";
+  } else if (queued.length) {
+    tone = "warning";
+  } else if (!sent.length) {
+    tone = "info";
+  }
+  return { tone, message: `${parts.join("；")}。` };
+}
+
+/**
+ * 顯示邀請相關的錯誤；登入失效時回到登入畫面。
+ * @param {unknown} error 發生的錯誤。
+ */
+function showInviteError(error) {
+  if (error instanceof AuthError && error.expired) {
+    showSignedOut(error.message);
+    return;
+  }
+  if (error instanceof ApiError && error.status === 400) {
+    ui.inviteEmails.setError(sentence(error.message));
+    ui.inviteEmails.input.focus();
+    return;
+  }
+  const message =
+    error instanceof Error && error.message
+      ? error.message
+      : "發生未預期的錯誤，請稍後再試。";
+  const tone =
+    error instanceof ApiError && error.status === 429 ? "warning" : "danger";
+  showInviteBanner({ tone, message: sentence(message) });
+}
+
+/** 向伺服器查詢最近的邀請與寄信額度。 */
+async function refreshInvitations() {
+  try {
+    const data = await callApi("GET", INVITATIONS_API);
+    renderEmailQuota(data.email_quota);
+    renderInvitations(Array.isArray(data.invitations) ? data.invitations : []);
+  } catch (error) {
+    showInviteError(error);
+  }
+}
+
+/**
+ * 寄出邀請，並更新結果與清單。
+ * @param {string[]} emails 要邀請的電子郵件。
+ * @param {boolean} fromForm 是否由表單送出；成功後清空欄位。
+ */
+async function sendInvitations(emails, fromForm) {
+  const button = ui.inviteSubmit;
+  if (button.getAttribute("aria-busy") === "true") {
+    return;
+  }
+  showInviteBanner(null);
+  setButtonBusy(button, true, "寄出邀請");
+  try {
+    const data = await callApi("POST", INVITATIONS_API, { emails });
+    const invitations = Array.isArray(data.invitations) ? data.invitations : [];
+    const summary = inviteSummary(invitations);
+    renderEmailQuota(data.email_quota);
+    showInviteBanner(summary);
+    ui.announcer.textContent = summary.message;
+    if (fromForm) {
+      ui.inviteEmails.input.value = "";
+    }
+    await refreshInvitations();
+  } catch (error) {
+    showInviteError(error);
+  } finally {
+    setButtonBusy(button, false, "寄出邀請");
+  }
+}
+
+/**
+ * 驗證邀請表單，有錯誤時在欄位上顯示。
+ * @returns {null | string[]} 去除重複後的電子郵件（小寫）。
+ */
+function validateInvites() {
+  const emails = [
+    ...new Set(parseLines(ui.inviteEmails.value).map((e) => e.toLowerCase())),
+  ];
+  const invalid = emails.filter((email) => !EMAIL_PATTERN.test(email));
+  let error = "";
+  if (emails.length === 0) {
+    error = "還沒有輸入電子郵件，請至少輸入一個。";
+  } else if (invalid.length) {
+    error = `這些不是有效的電子郵件：${invalid.join("、")}。`;
+  } else if (emails.length > MAX_INVITES) {
+    error = `一次最多邀請 ${MAX_INVITES} 位，請分批寄出。`;
+  }
+  ui.inviteEmails.setError(error);
+  if (error) {
+    ui.inviteEmails.input.focus();
+    return null;
+  }
+  return emails;
+}
+
+/**
+ * 送出邀請表單。
+ * @param {SubmitEvent} event 表單送出事件。
+ */
+async function handleInviteSubmit(event) {
+  event.preventDefault();
+  const emails = validateInvites();
+  if (emails !== null) {
+    await sendInvitations(emails, true);
+  }
+}
+
+/**
+ * 建立管理員的「邀請使用者」卡片。
+ * @returns {HTMLElement}
+ */
+function invitationCard() {
+  ui.inviteSubmit.id = "invite-submit";
+  const form = LK.h("form", { id: "invite-form", class: "lk-stack", novalidate: true }, [
+    ...sectionHeading(
+      "邀請使用者",
+      "邀請信會附上臨時密碼與登入網址；今天的寄信額度用完時，其餘的會排到隔天自動寄出。",
+    ),
+    ui.inviteEmails.element,
+    ui.inviteBanner,
+    LK.h("div", { class: "lk-card__foot" }, [
+      ui.emailQuota,
+      LK.h("span", { class: "lk-spacer" }),
+      ui.inviteSubmit,
+    ]),
+  ]);
+  form.addEventListener("submit", handleInviteSubmit);
+  const card = LK.Card({ class: "lk-stack", children: [form, ui.invitationList] });
+  card.id = "invite-card";
+  return card;
+}
+
+/**
  * 重建頁首：登入後顯示使用者與登出按鈕。
  * @param {string | null} email 登入使用者的電子郵件；未登入時為 `null`。
  */
@@ -847,6 +1167,10 @@ function showSignedIn() {
   ui.jobCard.id = "job";
   ui.jobCard.hidden = true;
   ui.cards = [formCard, ui.jobCard];
+  const inviteCard = auth.isAdmin ? invitationCard() : null;
+  if (inviteCard) {
+    ui.cards.push(inviteCard);
+  }
 
   const addPasskey = LK.Button({
     label: "新增 passkey",
@@ -864,6 +1188,7 @@ function showSignedIn() {
       passkeyTip(),
       formCard,
       ui.jobCard,
+      inviteCard,
       LK.h("div", { class: "page-note" }, [
         LK.h("p", {
           class: "footnote",
@@ -876,6 +1201,9 @@ function showSignedIn() {
   );
   applyTheme();
   refreshQuota();
+  if (inviteCard) {
+    refreshInvitations();
+  }
 }
 
 /** 初始化頁面：處理登入導回、依登入狀態顯示畫面，並跟隨系統主題。 */

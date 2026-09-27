@@ -21,6 +21,9 @@ const OAUTH_SCOPES = "openid email aws.cognito.signin.user.admin";
 /** Cognito 登入頁使用的語言。 */
 const LOGIN_LANGUAGE = "zh-TW";
 
+/** 管理員所屬的 Cognito 群組；需與 SAM template 的 AdminGroup 一致。 */
+const ADMIN_GROUP = "admins";
+
 /** ID token 剩餘有效時間少於這個毫秒數時先換新，避免送出途中過期。 */
 const TOKEN_REFRESH_MARGIN_MS = 60 * 1000;
 
@@ -169,6 +172,22 @@ class CognitoAuth {
       return String(decodeJwtPayload(this.session.idToken).email ?? "");
     } catch {
       return "";
+    }
+  }
+
+  /**
+   * 登入使用者是否為管理員；只用來決定是否顯示管理功能，
+   * 權限由 API 依驗證過的 token 判斷。
+   */
+  get isAdmin() {
+    if (!this.session) {
+      return false;
+    }
+    try {
+      const groups = decodeJwtPayload(this.session.idToken)["cognito:groups"];
+      return Array.isArray(groups) && groups.includes(ADMIN_GROUP);
+    } catch {
+      return false;
     }
   }
 

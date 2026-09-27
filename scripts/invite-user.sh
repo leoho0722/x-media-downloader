@@ -3,6 +3,8 @@
 #
 # 用法：scripts/invite-user.sh <email> [<email> ...]
 # 使用者以臨時密碼首次登入時需設定新密碼，之後可在 Web 介面設定 passkey。
+# 平常建議由管理員在 Web 介面邀請（會在寄信額度用完時自動排到隔天）；
+# 這支腳本用來邀請第一位管理員（見 scripts/add-admin.sh）。
 set -euo pipefail
 
 if [[ $# -eq 0 ]]; then

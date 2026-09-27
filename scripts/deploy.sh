@@ -40,4 +40,5 @@ aws cloudfront create-invalidation \
   --output text >/dev/null
 
 echo "Web 介面：$(stack_output WebUrl)"
-echo "邀請使用者：scripts/invite-user.sh <email>"
+echo "第一位管理員：scripts/invite-user.sh <email> 後執行 scripts/add-admin.sh <email>；"
+echo "之後可在 Web 介面邀請使用者。"

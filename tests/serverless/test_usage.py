@@ -8,6 +8,8 @@ from pydantic import ValidationError
 
 from x_media_downloader.serverless.config import ServerlessSettings
 from x_media_downloader.serverless.usage import (
+    EMAIL_USAGE_ID,
+    EmailBudget,
     Quota,
     QuotaExceededError,
     UsageRepository,
@@ -15,6 +17,7 @@ from x_media_downloader.serverless.usage import (
 
 from .conftest import (
     ARCHIVE_BUCKET,
+    INVITATIONS_TABLE,
     JOBS_TABLE,
     NOW,
     OTHER_USER,
@@ -139,6 +142,7 @@ def _settings(**overrides: Any) -> ServerlessSettings:
         jobs_table=JOBS_TABLE,
         archive_bucket=ARCHIVE_BUCKET,
         usage_table=USAGE_TABLE,
+        invitations_table=INVITATIONS_TABLE,
         x_api_bearer_token_parameter=TOKEN_PARAMETER,
         **overrides,
     )
@@ -149,6 +153,9 @@ def test_settings_quota_defaults() -> None:
 
     assert config.daily_job_limit == 20
     assert config.quota_timezone == "Asia/Taipei"
+    assert config.email_daily_limit == 50
+    assert config.user_pool_id is None
+    assert config.web_url_parameter is None
 
 
 @pytest.mark.parametrize("timezone", ["Mars/Olympus", "../etc", ""])
@@ -160,3 +167,47 @@ def test_settings_reject_invalid_timezone(timezone: str) -> None:
 def test_settings_reject_non_positive_limit() -> None:
     with pytest.raises(ValidationError):
         _settings(daily_job_limit=0)
+
+
+def test_email_budget_counts_sent_emails(
+    budget: EmailBudget, usage_table: Any
+) -> None:
+    assert budget.status() == Quota(limit=2, used=0, resets_at=RESETS_AT)
+
+    assert budget.record() == 1
+    assert budget.record() == 2
+    assert budget.record() == 3
+
+    # 超過上限時（例如其他寄信）仍然記錄，但顯示時不超過上限。
+    assert budget.status() == Quota(limit=2, used=2, resets_at=RESETS_AT)
+    assert budget.status().remaining == 0
+    item = usage_table.get_item(
+        Key={"usage_key": f"{EMAIL_USAGE_ID}#2026-09-27"}
+    )["Item"]
+    assert item["email_count"] == 3
+    assert item["expires_at"] == int(
+        (RESETS_AT + timedelta(days=1)).timestamp()
+    )
+
+
+def test_email_budget_resets_next_day(
+    budget: EmailBudget, clock: FakeClock
+) -> None:
+    budget.record()
+    budget.record()
+
+    clock.now = RESETS_AT
+
+    assert budget.status() == Quota(
+        limit=2, used=0, resets_at=RESETS_AT + timedelta(days=1)
+    )
+
+
+def test_email_budget_is_separate_from_job_quota(
+    budget: EmailBudget, usage: UsageRepository
+) -> None:
+    budget.record()
+
+    assert usage.current(USER).used == 0
+    usage.consume(USER)
+    assert budget.status().used == 1
