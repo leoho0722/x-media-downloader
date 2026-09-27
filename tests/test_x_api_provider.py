@@ -48,6 +48,8 @@ LOOKUP_RESPONSE = {
             {
                 "media_key": "7_2",
                 "type": "video",
+                "preview_image_url": "https://pbs.twimg.com/thumb/V.jpg",
+                "duration_ms": 15250,
                 "variants": [
                     {
                         "bit_rate": 256000,
@@ -133,6 +135,8 @@ async def test_get_tweets_sends_expected_request(
         "type",
         "url",
         "variants",
+        "preview_image_url",
+        "duration_ms",
     }
     assert params["user.fields"] == "username"
 
@@ -153,6 +157,10 @@ async def test_get_tweets_parses_media_quotes_and_failures(
         MediaType.ANIMATED_GIF,
     ]
     assert first.media[0].url == "https://pbs.twimg.com/media/PHOTO.jpg"
+    assert first.media[0].preview_url is None
+    assert first.media[1].preview_url == "https://pbs.twimg.com/thumb/V.jpg"
+    assert first.media[1].duration_ms == 15250
+    assert first.media[2].duration_ms is None
     assert first.media[1].variants == (
         VideoVariant(
             "https://video.twimg.com/v/480x270/a.mp4", "video/mp4", 256000

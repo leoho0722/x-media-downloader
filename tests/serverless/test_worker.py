@@ -3,6 +3,7 @@
 import io
 import json
 import zipfile
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -11,18 +12,25 @@ import anyio
 import boto3
 import pytest
 import respx
+from botocore.exceptions import ClientError
 
 from x_media_downloader.models import FetchFailure
 from x_media_downloader.providers.x_api_provider import DEFAULT_BASE_URL
-from x_media_downloader.serverless import aws
+from x_media_downloader.serverless import aws, worker
 from x_media_downloader.serverless.archive import ArchiveStore
 from x_media_downloader.serverless.config import ServerlessSettings
-from x_media_downloader.serverless.jobs import JobRepository, JobStatus
+from x_media_downloader.serverless.jobs import (
+    JobFile,
+    JobRepository,
+    JobStatus,
+)
 from x_media_downloader.serverless.worker import (
     NO_MEDIA_ERROR,
+    SELECTION_ERROR,
     UNEXPECTED_ERROR,
     handler,
     process_job,
+    process_selection,
 )
 
 from .conftest import (
@@ -61,6 +69,8 @@ LOOKUP_RESPONSE = {
             {
                 "media_key": "7_2",
                 "type": "video",
+                "preview_image_url": "https://pbs.twimg.com/thumb/V.jpg",
+                "duration_ms": 15250,
                 "variants": [
                     {
                         "bit_rate": 2176000,
@@ -135,6 +145,33 @@ async def test_process_job_uploads_zip_of_highest_quality_media(
     assert api.calls.last.request.headers["Authorization"] == "Bearer token"
     # 暫存檔案在完成後都會被清除。
     assert [p async for p in anyio.Path(tmp_path).iterdir()] == []
+    # Gallery 用的檔案清單與個別檔案。
+    assert done.files == (
+        JobFile(
+            key="alice/100_1.jpg",
+            type="photo",
+            tweet_id="100",
+            size=5,
+            thumbnail_url="https://pbs.twimg.com/media/P?format=jpg&name=small",
+        ),
+        JobFile(
+            key="alice/100_2.mp4",
+            type="video",
+            tweet_id="100",
+            size=5,
+            thumbnail_url="https://pbs.twimg.com/thumb/V.jpg",
+            duration_ms=15250,
+        ),
+    )
+    photo = s3_client.get_object(
+        Bucket=ARCHIVE_BUCKET, Key=f"media/{job.id}/alice/100_1.jpg"
+    )
+    assert photo["Body"].read() == b"photo"
+    assert photo["ContentType"] == "image/jpeg"
+    video = s3_client.head_object(
+        Bucket=ARCHIVE_BUCKET, Key=f"media/{job.id}/alice/100_2.mp4"
+    )
+    assert video["ContentType"] == "video/mp4"
 
 
 async def test_process_job_records_partial_failures(
@@ -339,3 +376,163 @@ def test_handler_reads_token_from_ssm(
         "saved": 2,
         "failures": 0,
     }
+
+
+async def _succeeded_job(
+    settings: ServerlessSettings,
+    repository: JobRepository,
+    archives: ArchiveStore,
+    work_dir: Path,
+    respx_mock: respx.MockRouter,
+) -> str:
+    """建立並完成一個有照片與影片的工作，回傳工作 ID。"""
+    respx_mock.get(TWEETS_URL).respond(json=LOOKUP_RESPONSE)
+    respx_mock.get(PHOTO_URL).respond(content=b"photo")
+    respx_mock.get(VIDEO_URL).respond(content=b"video")
+    job = repository.create(["100"], include_quoted=False, owner=USER)
+    await _process(
+        job.id,
+        settings=settings,
+        repository=repository,
+        archives=archives,
+        work_dir=work_dir,
+    )
+    return job.id
+
+
+async def test_process_selection_zips_selected_files(
+    settings: ServerlessSettings,
+    repository: JobRepository,
+    archives: ArchiveStore,
+    s3_client: Any,
+    tmp_path: Path,
+    respx_mock: respx.MockRouter,
+) -> None:
+    job_id = await _succeeded_job(
+        settings, repository, archives, tmp_path, respx_mock
+    )
+    selection, created = repository.create_selection(
+        job_id, ["alice/100_2.mp4"], stale_after=timedelta(minutes=16)
+    )
+    assert created
+
+    process_selection(
+        job_id,
+        selection.id,
+        repository=repository,
+        archives=archives,
+        work_dir=tmp_path,
+    )
+
+    job = repository.get(job_id)
+    assert job is not None
+    done = job.selection(selection.id)
+    assert done is not None
+    assert done.status is JobStatus.SUCCEEDED
+    assert done.archive_key == f"archives/{job_id}/{selection.id}.zip"
+    assert _zip_entries(s3_client, done.archive_key) == {
+        "alice/100_2.mp4": b"video"
+    }
+    assert [p async for p in anyio.Path(tmp_path).iterdir()] == []
+
+    # 重複呼叫不會再打包一次。
+    process_selection(
+        job_id,
+        selection.id,
+        repository=repository,
+        archives=archives,
+        work_dir=tmp_path,
+    )
+    job = repository.get(job_id)
+    assert job is not None
+    assert job.selection(selection.id) == done
+
+
+async def test_process_selection_records_failure(
+    settings: ServerlessSettings,
+    repository: JobRepository,
+    archives: ArchiveStore,
+    s3_client: Any,
+    tmp_path: Path,
+    respx_mock: respx.MockRouter,
+) -> None:
+    job_id = await _succeeded_job(
+        settings, repository, archives, tmp_path, respx_mock
+    )
+    selection, _ = repository.create_selection(
+        job_id, ["alice/100_1.jpg"], stale_after=timedelta(minutes=16)
+    )
+    # 個別檔案已經被 lifecycle 刪除之類的情況。
+    s3_client.delete_object(
+        Bucket=ARCHIVE_BUCKET, Key=f"media/{job_id}/alice/100_1.jpg"
+    )
+
+    with pytest.raises(ClientError):
+        process_selection(
+            job_id,
+            selection.id,
+            repository=repository,
+            archives=archives,
+            work_dir=tmp_path,
+        )
+
+    job = repository.get(job_id)
+    assert job is not None
+    failed = job.selection(selection.id)
+    assert failed is not None
+    assert failed.status is JobStatus.FAILED
+    assert failed.error == SELECTION_ERROR
+
+
+def test_process_selection_skips_missing_selection(
+    repository: JobRepository, archives: ArchiveStore, tmp_path: Path
+) -> None:
+    job = repository.create(["100"], include_quoted=False, owner=USER)
+
+    process_selection(
+        job.id,
+        "0" * 16,
+        repository=repository,
+        archives=archives,
+        work_dir=tmp_path,
+    )
+
+    unchanged = repository.get(job.id)
+    assert unchanged is not None
+    assert unchanged.selections == ()
+
+
+async def test_handler_routes_selection_events(
+    monkeypatch: pytest.MonkeyPatch,
+    settings: ServerlessSettings,
+    repository: JobRepository,
+    archives: ArchiveStore,
+    s3_client: Any,
+    tmp_path: Path,
+    respx_mock: respx.MockRouter,
+) -> None:
+    job_id = await _succeeded_job(
+        settings, repository, archives, tmp_path, respx_mock
+    )
+    selection, _ = repository.create_selection(
+        job_id, ["alice/100_1.jpg"], stale_after=timedelta(minutes=16)
+    )
+    monkeypatch.setattr(
+        worker,
+        "aws",
+        SimpleNamespace(
+            setup_logging=lambda: None,
+            job_repository=lambda: repository,
+            archive_store=lambda: archives,
+        ),
+    )
+
+    await anyio.to_thread.run_sync(
+        handler, {"job_id": job_id, "selection_id": selection.id}, None
+    )
+
+    job = repository.get(job_id)
+    assert job is not None
+    done = job.selection(selection.id)
+    assert done is not None
+    assert done.status is JobStatus.SUCCEEDED

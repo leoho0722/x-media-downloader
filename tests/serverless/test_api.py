@@ -10,14 +10,18 @@ import pytest
 from botocore.stub import Stubber
 
 from x_media_downloader.logger import record_fields
-from x_media_downloader.serverless import aws
+from x_media_downloader.serverless import api, aws, jobs
 from x_media_downloader.serverless.api import (
     ApiDependencies,
     LambdaWorkerLauncher,
     handle_request,
     handler,
 )
-from x_media_downloader.serverless.jobs import JobRepository, JobStatus
+from x_media_downloader.serverless.jobs import (
+    JobFile,
+    JobRepository,
+    JobStatus,
+)
 
 from .conftest import (
     ARCHIVE_BUCKET,
@@ -474,3 +478,308 @@ def test_admin_errors_become_responses(dependencies: ApiDependencies) -> None:
 
     assert response["statusCode"] == 404
     assert _body(response)["message"] == "找不到這個使用者"
+
+
+FILES = (
+    JobFile(
+        key="alice/100_1.jpg",
+        type="photo",
+        tweet_id="100",
+        size=5,
+        thumbnail_url="https://pbs.twimg.com/media/A?format=jpg&name=small",
+    ),
+    JobFile(
+        key="alice/100_2.mp4",
+        type="video",
+        tweet_id="100",
+        size=5,
+        thumbnail_url="https://pbs.twimg.com/thumb/V.jpg",
+        duration_ms=15250,
+    ),
+    JobFile(key="bob/200_1.png", type="photo", tweet_id="200", size=5),
+)
+"""成功工作的檔案清單。"""
+
+SELECTIONS_RESOURCE = "/api/jobs/{job_id}/selections"
+"""建立選取的 API 路徑。"""
+
+SELECTION_RESOURCE = "/api/jobs/{job_id}/selections/{selection_id}"
+"""查詢選取的 API 路徑。"""
+
+
+def _succeeded_job(dependencies: ApiDependencies) -> str:
+    """建立一個成功、有三個檔案的工作，回傳工作 ID。"""
+    job = dependencies.repository.create(
+        ["100", "200"], include_quoted=False, owner=USER
+    )
+    dependencies.repository.mark_succeeded(
+        job.id, archive_key=f"archives/{job.id}.zip", saved=3, files=FILES
+    )
+    return job.id
+
+
+def _select(
+    job_id: str, body: Any, *, user: str | None = USER
+) -> dict[str, Any]:
+    """建立 ``POST /api/jobs/{job_id}/selections`` 的事件。"""
+    return {
+        "httpMethod": "POST",
+        "resource": SELECTIONS_RESOURCE,
+        "pathParameters": {"job_id": job_id},
+        "body": json.dumps(body),
+        "requestContext": _request_context(user),
+    }
+
+
+def _get_selection(
+    job_id: str, selection_id: str, *, user: str | None = USER
+) -> dict[str, Any]:
+    """建立 ``GET /api/jobs/{job_id}/selections/{selection_id}`` 的事件。"""
+    return {
+        "httpMethod": "GET",
+        "resource": SELECTION_RESOURCE,
+        "pathParameters": {"job_id": job_id, "selection_id": selection_id},
+        "requestContext": _request_context(user),
+    }
+
+
+def test_job_payload_includes_files(dependencies: ApiDependencies) -> None:
+    job_id = _succeeded_job(dependencies)
+
+    body = _body(handle_request(_get(job_id), dependencies))
+
+    assert body["files"][1] == {
+        "key": "alice/100_2.mp4",
+        "type": "video",
+        "tweet_id": "100",
+        "size": 5,
+        "thumbnail_url": "https://pbs.twimg.com/thumb/V.jpg",
+        "duration_ms": 15250,
+    }
+    assert [f["key"] for f in body["files"]] == [f.key for f in FILES]
+
+
+def test_create_selection_launches_worker(
+    dependencies: ApiDependencies, launcher: FakeLauncher
+) -> None:
+    job_id = _succeeded_job(dependencies)
+
+    response = handle_request(
+        _select(job_id, {"keys": ["bob/200_1.png", "alice/100_1.jpg"]}),
+        dependencies,
+    )
+
+    assert response["statusCode"] == 202
+    body = _body(response)
+    assert body["status"] == "pending"
+    assert body["files"] == 2
+    assert "download_url" not in body
+    assert launcher.selections == [(job_id, body["selection_id"])]
+    job = dependencies.repository.get(job_id)
+    assert job is not None
+    selection = job.selection(body["selection_id"])
+    assert selection is not None
+    # 依工作中的順序打包。
+    assert selection.keys == ("alice/100_1.jpg", "bob/200_1.png")
+
+
+def test_create_selection_reuses_same_selection(
+    dependencies: ApiDependencies, launcher: FakeLauncher
+) -> None:
+    job_id = _succeeded_job(dependencies)
+    first = _body(
+        handle_request(
+            _select(job_id, {"keys": ["alice/100_1.jpg"]}), dependencies
+        )
+    )
+
+    again = _body(
+        handle_request(
+            _select(job_id, {"keys": ["alice/100_1.jpg", "alice/100_1.jpg"]}),
+            dependencies,
+        )
+    )
+
+    assert again["selection_id"] == first["selection_id"]
+    assert len(launcher.selections) == 1
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ({}, "請選取至少一個檔案（keys）"),
+        ({"keys": []}, "請選取至少一個檔案（keys）"),
+        ({"keys": "alice/100_1.jpg"}, "請選取至少一個檔案（keys）"),
+        ({"keys": [1]}, "請選取至少一個檔案（keys）"),
+        (
+            {"keys": ["alice/100_1.jpg", "../../etc/passwd"]},
+            "找不到這些檔案：../../etc/passwd",
+        ),
+    ],
+)
+def test_create_selection_rejects_invalid_keys(
+    dependencies: ApiDependencies,
+    launcher: FakeLauncher,
+    body: dict[str, Any],
+    message: str,
+) -> None:
+    job_id = _succeeded_job(dependencies)
+
+    response = handle_request(_select(job_id, body), dependencies)
+
+    assert response["statusCode"] == 400
+    assert _body(response)["message"] == message
+    assert launcher.selections == []
+
+
+def test_create_selection_requires_finished_job(
+    dependencies: ApiDependencies,
+) -> None:
+    job = dependencies.repository.create(
+        ["100"], include_quoted=False, owner=USER
+    )
+
+    response = handle_request(
+        _select(job.id, {"keys": ["alice/100_1.jpg"]}), dependencies
+    )
+
+    assert response["statusCode"] == 409
+    assert _body(response)["message"] == "下載工作還沒完成，無法打包選取的檔案"
+
+
+def test_create_selection_on_other_users_job(
+    dependencies: ApiDependencies,
+) -> None:
+    job_id = _succeeded_job(dependencies)
+
+    response = handle_request(
+        _select(job_id, {"keys": ["alice/100_1.jpg"]}, user=OTHER_USER),
+        dependencies,
+    )
+
+    assert response["statusCode"] == 404
+
+
+def test_create_selection_limit(
+    dependencies: ApiDependencies, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(jobs, "MAX_SELECTIONS_PER_JOB", 1)
+    monkeypatch.setattr(api, "MAX_SELECTIONS_PER_JOB", 1)
+    job_id = _succeeded_job(dependencies)
+    handle_request(
+        _select(job_id, {"keys": ["alice/100_1.jpg"]}), dependencies
+    )
+
+    response = handle_request(
+        _select(job_id, {"keys": ["bob/200_1.png"]}), dependencies
+    )
+
+    assert response["statusCode"] == 429
+    assert _body(response)["message"] == "每個下載工作最多只能打包 1 次"
+
+
+def test_create_selection_launch_failure(
+    dependencies: ApiDependencies,
+) -> None:
+    failing = ApiDependencies(
+        settings=dependencies.settings,
+        repository=dependencies.repository,
+        usage=dependencies.usage,
+        admin=dependencies.admin,
+        archives=dependencies.archives,
+        launcher=FakeLauncher(RuntimeError("Lambda 無法呼叫")),
+        clock=dependencies.clock,
+    )
+    job_id = _succeeded_job(dependencies)
+
+    response = handle_request(
+        _select(job_id, {"keys": ["alice/100_1.jpg"]}), failing
+    )
+
+    assert response["statusCode"] == 500
+    job = dependencies.repository.get(job_id)
+    assert job is not None
+    assert [s.status for s in job.selections] == [JobStatus.FAILED]
+
+
+def test_get_selection(
+    dependencies: ApiDependencies, clock: FakeClock
+) -> None:
+    job_id = _succeeded_job(dependencies)
+    created = _body(
+        handle_request(
+            _select(job_id, {"keys": ["alice/100_2.mp4"]}), dependencies
+        )
+    )
+    selection_id = created["selection_id"]
+
+    pending = _body(
+        handle_request(_get_selection(job_id, selection_id), dependencies)
+    )
+    assert pending["status"] == "pending"
+
+    dependencies.repository.mark_selection_running(job_id, selection_id)
+    dependencies.repository.finish_selection(
+        job_id,
+        selection_id,
+        archive_key=f"archives/{job_id}/{selection_id}.zip",
+    )
+    done = _body(
+        handle_request(_get_selection(job_id, selection_id), dependencies)
+    )
+    assert done["status"] == "succeeded"
+    assert "x-media-20260927-120000-selected-1.zip" in done["download_url"]
+    assert done["download_expires_at"] == "2026-09-27T13:00:00+00:00"
+
+
+def test_get_stale_selection_is_reported_as_timed_out(
+    dependencies: ApiDependencies, clock: FakeClock
+) -> None:
+    job_id = _succeeded_job(dependencies)
+    created = _body(
+        handle_request(
+            _select(job_id, {"keys": ["alice/100_1.jpg"]}), dependencies
+        )
+    )
+    clock.advance(961)
+
+    body = _body(
+        handle_request(
+            _get_selection(job_id, created["selection_id"]), dependencies
+        )
+    )
+
+    assert body["status"] == "failed"
+    assert body["error"] == "打包逾時"
+
+
+@pytest.mark.parametrize("selection_id", ["0" * 16, "not-an-id", "../x"])
+def test_get_unknown_selection(
+    dependencies: ApiDependencies, selection_id: str
+) -> None:
+    job_id = _succeeded_job(dependencies)
+
+    response = handle_request(
+        _get_selection(job_id, selection_id), dependencies
+    )
+
+    assert response["statusCode"] == 404
+    assert _body(response)["message"] == "找不到這次打包"
+
+
+def test_lambda_worker_launcher_sends_selection() -> None:
+    client = boto3.client("lambda", region_name=REGION)
+    with Stubber(client) as stubber:
+        stubber.add_response(
+            "invoke",
+            {"StatusCode": 202},
+            {
+                "FunctionName": "xmd-worker",
+                "InvocationType": "Event",
+                "Payload": b'{"job_id": "abc", "selection_id": "def"}',
+            },
+        )
+
+        LambdaWorkerLauncher(client, "xmd-worker").launch("abc", "def")
+
+        stubber.assert_no_pending_responses()

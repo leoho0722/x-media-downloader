@@ -63,3 +63,39 @@ def test_download_url_is_presigned_with_filename(
     assert query["response-content-disposition"] == [
         'attachment; filename="x-media.zip"'
     ]
+
+
+def test_upload_media_and_build_selection(
+    archives: ArchiveStore, s3_client: Any, tmp_path: Path
+) -> None:
+    for key, content in [
+        ("alice/1_1.jpg", b"photo"),
+        ("alice/1_2.mp4", b"video"),
+        ("bob/2_1.png", b"image"),
+    ]:
+        path = tmp_path / key.replace("/", "_")
+        path.write_bytes(content)
+        assert archives.upload_media(path, "job", key) == f"media/job/{key}"
+    head = s3_client.head_object(
+        Bucket=ARCHIVE_BUCKET, Key="media/job/alice/1_2.mp4"
+    )
+    assert head["ContentType"] == "video/mp4"
+
+    destination = tmp_path / "selected.zip"
+    count = archives.build_selection(
+        "job", ["bob/2_1.png", "alice/1_1.jpg"], destination
+    )
+
+    assert count == 2
+    with zipfile.ZipFile(destination) as archive:
+        # 依指定的順序打包，不壓縮。
+        assert archive.namelist() == ["bob/2_1.png", "alice/1_1.jpg"]
+        assert archive.read("alice/1_1.jpg") == b"photo"
+        assert all(
+            info.compress_type == zipfile.ZIP_STORED
+            for info in archive.infolist()
+        )
+    key = archives.upload_selection(destination, "job", "abc")
+    assert key == "archives/job/abc.zip"
+    head = s3_client.head_object(Bucket=ARCHIVE_BUCKET, Key=key)
+    assert head["ContentType"] == "application/zip"

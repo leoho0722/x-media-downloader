@@ -4,8 +4,8 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light dark">
-    <!-- 登入 token 存在 localStorage，因此只允許載入本站的程式與樣式。 -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://*.amazoncognito.com; object-src 'none'; base-uri 'none'; form-action 'self'">
+    <!-- 登入 token 存在 localStorage，因此只允許載入本站的程式與樣式；Gallery 的縮圖來自 X 的 CDN。 -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://pbs.twimg.com; connect-src 'self' https://*.amazoncognito.com; object-src 'none'; base-uri 'none'; form-action 'self'">
     <meta name="referrer" content="no-referrer">
     <title>X 媒體下載器</title>
     <script src="theme.js"></script>

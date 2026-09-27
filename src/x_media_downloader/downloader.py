@@ -47,6 +47,12 @@ class DownloadTask:
     key: str
     """儲存鍵，格式為 ``{screen_name}/{tweet_id}_{n}.{ext}``。"""
 
+    thumbnail_url: str | None = None
+    """供網頁預覽的縮圖網址。"""
+
+    duration_ms: int | None = None
+    """影片長度（毫秒）。"""
+
 
 @dataclass(frozen=True, slots=True)
 class DownloadResult:

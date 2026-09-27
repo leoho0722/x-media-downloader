@@ -5,6 +5,10 @@
 - ``POST /api/jobs``：建立下載工作，body 為
   ``{"urls": ["https://x.com/..."], "include_quoted": false}``。
 - ``GET /api/jobs/{job_id}``：查詢工作狀態；完成後附上 zip 下載連結。
+- ``POST /api/jobs/{job_id}/selections``：把 Gallery 勾選的檔案重新打包，
+  body 為 ``{"keys": ["alice/100_1.jpg"]}``。
+- ``GET /api/jobs/{job_id}/selections/{selection_id}``：查詢打包狀態；
+  完成後附上 zip 下載連結。
 - ``GET /api/quota``：查詢今天剩餘的下載工作數量。
 - ``/api/admin/*``：管理後台（限管理員，見 :mod:`admin_api`）。
 
@@ -41,10 +45,13 @@ from x_media_downloader.serverless.apigw import (
 from x_media_downloader.serverless.archive import ArchiveStore
 from x_media_downloader.serverless.config import ServerlessSettings
 from x_media_downloader.serverless.jobs import (
+    MAX_SELECTIONS_PER_JOB,
     Clock,
     Job,
     JobRepository,
     JobStatus,
+    Selection,
+    SelectionLimitError,
     utc_now,
 )
 from x_media_downloader.serverless.usage import (
@@ -59,12 +66,18 @@ logger = get_logger("api")
 JOB_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
 """工作 ID 的格式（UUID4 的十六進位字串）。"""
 
+SELECTION_ID_PATTERN = re.compile(r"[0-9a-f]{16}")
+"""選取 ID 的格式（見 :func:`jobs.selection_id`）。"""
+
 
 class WorkerLauncher(Protocol):
     """啟動 Worker 處理下載工作。"""
 
-    def launch(self, job_id: str) -> None:
-        """以非同步方式開始處理 ``job_id``。"""
+    def launch(self, job_id: str, selection_id: str | None = None) -> None:
+        """以非同步方式開始處理 ``job_id``。
+
+        有 ``selection_id`` 時改為打包使用者選取的檔案。
+        """
         ...
 
 
@@ -81,12 +94,19 @@ class LambdaWorkerLauncher:
         self._client = lambda_client
         self._function_name = function_name
 
-    def launch(self, job_id: str) -> None:
-        """非同步呼叫 Worker Lambda，事件內容為 ``{"job_id": ...}``。"""
+    def launch(self, job_id: str, selection_id: str | None = None) -> None:
+        """非同步呼叫 Worker Lambda。
+
+        事件內容為 ``{"job_id": ...}``；打包選取的檔案時另外帶
+        ``selection_id``。
+        """
+        event = {"job_id": job_id}
+        if selection_id:
+            event["selection_id"] = selection_id
         self._client.invoke(
             FunctionName=self._function_name,
             InvocationType="Event",
-            Payload=json.dumps({"job_id": job_id}).encode(),
+            Payload=json.dumps(event).encode(),
         )
 
 
@@ -161,6 +181,13 @@ def handle_request(
                     return _create_job(event, dependencies, user)
                 case ("GET", "/api/jobs/{job_id}"):
                     return _get_job(event, dependencies, user)
+                case ("POST", "/api/jobs/{job_id}/selections"):
+                    return _create_selection(event, dependencies, user)
+                case (
+                    "GET",
+                    "/api/jobs/{job_id}/selections/{selection_id}",
+                ):
+                    return _get_selection(event, dependencies, user)
                 case ("GET", "/api/quota"):
                     quota = dependencies.usage.current(user)
                     return json_response(200, quota.to_payload())
@@ -238,14 +265,7 @@ def _get_job(
     event: Mapping[str, Any], dependencies: ApiDependencies, user: str
 ) -> Response:
     """回應工作狀態；成功的工作會附上新簽發的 zip 下載連結。"""
-    job_id = path_parameter(event, "job_id")
-    job = None
-    if JOB_ID_PATTERN.fullmatch(job_id):
-        job = dependencies.repository.get(job_id)
-    # 別人的工作一律當作不存在，不透露它是否存在。
-    if job is None or job.owner != user:
-        logger.info("找不到下載工作", job_id=job_id)
-        return json_response(404, {"message": "找不到此下載工作"})
+    job = _owned_job(event, dependencies, user)
     logger.debug("查詢下載工作", job_id=job.id, status=job.status.value)
 
     now = dependencies.clock()
@@ -274,6 +294,130 @@ def _get_job(
     return json_response(200, payload)
 
 
+def _owned_job(
+    event: Mapping[str, Any], dependencies: ApiDependencies, user: str
+) -> Job:
+    """回傳路徑中的工作；不存在或不是自己的工作時回應 404。
+
+    別人的工作一律當作不存在，不透露它是否存在。
+    """
+    job_id = path_parameter(event, "job_id")
+    job = None
+    if JOB_ID_PATTERN.fullmatch(job_id):
+        job = dependencies.repository.get(job_id)
+    if job is None or job.owner != user:
+        logger.info("找不到下載工作", job_id=job_id)
+        raise ApiError(404, "找不到此下載工作")
+    return job
+
+
+def _create_selection(
+    event: Mapping[str, Any], dependencies: ApiDependencies, user: str
+) -> Response:
+    """把 Gallery 勾選的檔案交給 Worker 重新打包，回應 HTTP 202。
+
+    同一組檔案已經在打包或打包好時直接沿用，不會重複打包。
+    """
+    job = _owned_job(event, dependencies, user)
+    if job.status is not JobStatus.SUCCEEDED:
+        raise ApiError(409, "下載工作還沒完成，無法打包選取的檔案")
+    keys = json_body(event).get("keys")
+    if (
+        not isinstance(keys, list)
+        or not keys
+        or not all(isinstance(key, str) for key in keys)
+    ):
+        raise BadRequestError("請選取至少一個檔案（keys）")
+    known = [file.key for file in job.files]
+    unknown = [key for key in dict.fromkeys(keys) if key not in known]
+    if unknown:
+        raise BadRequestError(
+            f"找不到這些檔案：{'、'.join(unknown)}", invalid=unknown
+        )
+    # 依工作中的順序排列，同一組檔案得到相同的選取 ID。
+    selected = set(keys)
+    ordered = [key for key in known if key in selected]
+
+    stale_after = timedelta(seconds=dependencies.settings.job_stale_seconds)
+    try:
+        selection, created = dependencies.repository.create_selection(
+            job.id, ordered, stale_after=stale_after
+        )
+    except SelectionLimitError as exc:
+        raise ApiError(
+            429, f"每個下載工作最多只能打包 {MAX_SELECTIONS_PER_JOB} 次"
+        ) from exc
+    if created:
+        try:
+            dependencies.launcher.launch(job.id, selection.id)
+        except Exception:
+            logger.exception("無法開始打包", selection_id=selection.id)
+            dependencies.repository.finish_selection(
+                job.id, selection.id, error="無法開始打包"
+            )
+            return json_response(500, {"message": "無法開始打包，請稍後再試"})
+        logger.info(
+            "已建立選取",
+            job_id=job.id,
+            selection_id=selection.id,
+            files=len(ordered),
+        )
+    return json_response(202, _selection_payload(job, selection, dependencies))
+
+
+def _get_selection(
+    event: Mapping[str, Any], dependencies: ApiDependencies, user: str
+) -> Response:
+    """回應選取的打包狀態；完成後附上新簽發的 zip 下載連結。"""
+    job = _owned_job(event, dependencies, user)
+    selection_id = path_parameter(event, "selection_id")
+    selection = (
+        job.selection(selection_id)
+        if SELECTION_ID_PATTERN.fullmatch(selection_id)
+        else None
+    )
+    if selection is None:
+        raise ApiError(404, "找不到這次打包")
+    return json_response(200, _selection_payload(job, selection, dependencies))
+
+
+def _selection_payload(
+    job: Job, selection: Selection, dependencies: ApiDependencies
+) -> dict[str, Any]:
+    """把選取轉換成回應的 JSON 內容；逾時的視為失敗。"""
+    payload: dict[str, Any] = {
+        "selection_id": selection.id,
+        "status": selection.status.value,
+        "files": len(selection.keys),
+        "created_at": selection.created_at.isoformat(),
+        "updated_at": selection.updated_at.isoformat(),
+        "error": selection.error,
+    }
+    now = dependencies.clock()
+    stale_after = timedelta(seconds=dependencies.settings.job_stale_seconds)
+    if (
+        not selection.status.is_finished
+        and now - selection.updated_at > stale_after
+    ):
+        logger.warning("打包逾時", selection_id=selection.id)
+        payload["status"] = JobStatus.FAILED.value
+        payload["error"] = "打包逾時"
+    elif selection.status is JobStatus.SUCCEEDED and selection.archive_key:
+        expires_in = dependencies.settings.download_url_expires
+        payload["download_url"] = dependencies.archives.download_url(
+            selection.archive_key,
+            filename=(
+                f"x-media-{job.created_at:%Y%m%d-%H%M%S}"
+                f"-selected-{len(selection.keys)}.zip"
+            ),
+            expires_in=expires_in,
+        )
+        payload["download_expires_at"] = (
+            now + timedelta(seconds=expires_in)
+        ).isoformat()
+    return payload
+
+
 def _job_payload(job: Job) -> dict[str, Any]:
     """把工作轉換成回應的 JSON 內容。"""
     return {
@@ -289,4 +433,5 @@ def _job_payload(job: Job) -> dict[str, Any]:
         ],
         "tweets_without_media": list(job.tweets_without_media),
         "error": job.error,
+        "files": [file.to_payload() for file in job.files],
     }

@@ -38,6 +38,8 @@ PHOTO = Media(
 VIDEO = Media(
     key="7_2",
     type=MediaType.VIDEO,
+    preview_url="https://pbs.twimg.com/thumb/V.jpg",
+    duration_ms=15250,
     variants=(
         VideoVariant(
             "https://video.twimg.com/v/480x270/lo.mp4", "video/mp4", 1
@@ -107,6 +109,11 @@ def test_plan_downloads_creates_one_task_per_media() -> None:
     ]
     assert plan.failures == []
     assert plan.tweets_without_media == []
+    # 網頁預覽用的縮圖與影片長度。
+    assert [(t.thumbnail_url, t.duration_ms) for t in plan.tasks] == [
+        ("https://pbs.twimg.com/media/PHOTO?format=jpg&name=small", None),
+        ("https://pbs.twimg.com/thumb/V.jpg", 15250),
+    ]
 
 
 def test_plan_downloads_skips_quoted_media_by_default() -> None:

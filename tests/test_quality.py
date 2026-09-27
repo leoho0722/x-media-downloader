@@ -8,6 +8,7 @@ from x_media_downloader.quality import (
     best_photo_url,
     best_video_variant,
     resolve_media,
+    thumbnail_url,
 )
 
 HLS = "application/x-mpegURL"
@@ -145,3 +146,41 @@ def test_resolve_media_saves_videos_and_gifs_as_mp4(
 
     assert resolved.url == "https://video.twimg.com/a.mp4?tag=12"
     assert resolved.extension == "mp4"
+
+
+@pytest.mark.parametrize(
+    ("media", "expected"),
+    [
+        (
+            Media(
+                "1", MediaType.PHOTO, url="https://pbs.twimg.com/media/A.jpg"
+            ),
+            "https://pbs.twimg.com/media/A?format=jpg&name=small",
+        ),
+        (
+            Media(
+                "2",
+                MediaType.PHOTO,
+                url="https://pbs.twimg.com/media/B?format=png&name=orig",
+            ),
+            "https://pbs.twimg.com/media/B?format=png&name=small",
+        ),
+        (
+            Media(
+                "3",
+                MediaType.VIDEO,
+                preview_url="https://pbs.twimg.com/thumb/V.jpg",
+            ),
+            "https://pbs.twimg.com/thumb/V.jpg",
+        ),
+        (Media("4", MediaType.ANIMATED_GIF), None),
+        (Media("5", MediaType.PHOTO), None),
+        # 無法判斷格式的照片沒有縮圖，但不影響下載流程。
+        (
+            Media("6", MediaType.PHOTO, url="https://pbs.twimg.com/media/C"),
+            None,
+        ),
+    ],
+)
+def test_thumbnail_url(media: Media, expected: str | None) -> None:
+    assert thumbnail_url(media) == expected

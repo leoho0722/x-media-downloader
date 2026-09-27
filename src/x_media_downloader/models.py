@@ -54,6 +54,12 @@ class Media:
     variants: tuple[VideoVariant, ...] = ()
     """影片與 GIF 動畫的所有編碼版本；照片為空。"""
 
+    preview_url: str | None = None
+    """影片與 GIF 動畫的預覽圖網址（X API 的 ``preview_image_url``）。"""
+
+    duration_ms: int | None = None
+    """影片長度（毫秒）；照片與 GIF 動畫通常為 ``None``。"""
+
 
 @dataclass(frozen=True, slots=True)
 class Tweet:

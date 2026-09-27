@@ -24,7 +24,7 @@ from x_media_downloader.models import FetchFailure, Tweet
 from x_media_downloader.naming import media_key
 from x_media_downloader.providers.base import TweetProvider
 from x_media_downloader.providers.factory import create_provider
-from x_media_downloader.quality import resolve_media
+from x_media_downloader.quality import resolve_media, thumbnail_url
 from x_media_downloader.storage import Storage
 
 USER_AGENT = f"x-media-downloader/{__version__}"
@@ -110,6 +110,8 @@ def plan_downloads(
                         media_type=media.type,
                         url=target.url,
                         key=key,
+                        thumbnail_url=thumbnail_url(media),
+                        duration_ms=media.duration_ms,
                     )
                 )
     return plan

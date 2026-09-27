@@ -21,8 +21,10 @@
 
 ## 需求
 
-- X API v2 的 **Bearer Token**（需在 [X Developer Portal](https://developer.x.com/) 建立 App；讀取推文需付費方案）
+- X API v2 的 **Bearer Token**（需在 [X Developer Console](https://developer.x.com/) 建立 App；讀取推文需付費方案）
 - 以 App-only 認證只能讀取**公開**推文
+
+關於認證方式：X API v2 支援 OAuth 2.0 App-Only（Bearer Token）、OAuth 2.0 Authorization Code + PKCE 與 OAuth 1.0a。官方文件說明 Bearer Token 用於讀取公開資料（例如 `GET /2/tweets`）；OAuth 2.0 PKCE 則是「代表使用者」操作（私訊、非公開指標等）的建議方式，OAuth 1.0a 列為舊版做法。本專案只讀取公開貼文的媒體，因此使用 App-only。Developer Console 建議的 OAuth 2.0 指的是 App 的「User authentication settings」，不需要設定。
 
 ## 開發環境
 
@@ -113,7 +115,7 @@ flowchart LR
     WorkerFn -->|Bearer Token| SSM["SSM Parameter Store"]
     WorkerFn -->|GET /2/tweets| XAPI["X API v2"]
     WorkerFn -->|下載媒體| CDN["X 媒體 CDN"]
-    WorkerFn -->|上傳 zip| Archive[("S3<br/>zip（lifecycle 1 天）")]
+    WorkerFn -->|上傳 zip 與個別檔案| Archive[("S3<br/>zip 與個別檔案（lifecycle 1 天）")]
     WorkerFn -->|更新狀態| DDB
     ApiFn -.->|presigned URL| Archive
     ApiFn -->|"邀請（管理後台）"| Invites[("DynamoDB<br/>邀請（TTL）")]
@@ -130,8 +132,9 @@ flowchart LR
 
 1. 使用者在 Cognito managed login 以密碼或 passkey 登入，Web 介面以 Authorization Code + PKCE 取得 token；之後每個 API 請求都在 `Authorization` 標頭帶上 ID token，由 API Gateway 的 Cognito authorizer 驗證。
 2. Web 介面送出 `POST /api/jobs`，API Lambda 先扣除使用者今天的配額，再建立工作（DynamoDB）並**非同步**呼叫 Worker Lambda，立即回應工作 ID。
-3. Worker Lambda 從 SSM 讀取 Bearer Token，重用第一版的下載流程（`service.run_download`）把媒體下載到 `/tmp`，打包成 zip 上傳 S3，最後更新工作狀態。
-4. Web 介面輪詢 `GET /api/jobs/{job_id}`（間隔 2 秒起逐步拉長到 10 秒）；完成後取得 zip 的 presigned 下載連結。每位使用者只能查詢自己的工作。
+3. Worker Lambda 從 SSM 讀取 Bearer Token，重用第一版的下載流程（`service.run_download`）把媒體下載到 `/tmp`，上傳個別檔案（`media/`）與全部檔案的 zip（`archives/`），最後更新工作狀態與檔案清單。
+4. Web 介面輪詢 `GET /api/jobs/{job_id}`（間隔 2 秒起逐步拉長到 10 秒）；完成後先顯示 **Gallery**：縮圖網格（照片、影片、GIF），可以勾選要下載的檔案，或「全部下載（zip）」。每位使用者只能查詢自己的工作。
+5. 下載勾選的檔案時，Web 介面送出 `POST /api/jobs/{job_id}/selections`，Worker 從 S3 串流讀取選取的個別檔案、重新打包成 zip；Web 介面輪詢到完成後自動開始下載。同一組檔案只會打包一次，全選時直接下載全部檔案的 zip。
 
 邀請使用者（管理員）：
 
@@ -148,7 +151,8 @@ flowchart LR
 | 管理後台 | `admins` 群組的使用者可以使用：邀請管理（一次最多 10 位，寄信額度用完時排到隔天自動寄送）、使用者管理、用量總覽、憑證管理 |
 | 用量限制 | 每人每日 20 個下載工作（`Asia/Taipei` 零點重置，超過回應 `429`）；整個 API 另有每秒 5 次、瞬間 10 次的流量上限 |
 | 單次上限 | 每個工作最多 20 則推文 |
-| 保留期限 | zip 檔與工作紀錄保留 1 天；下載連結有效 1 小時（每次查詢會重新簽發） |
+| 保留期限 | zip 檔、個別檔案與工作紀錄保留 1 天；下載連結有效 1 小時（每次查詢會重新簽發） |
+| Gallery 縮圖 | 直接從 X 的 CDN（`pbs.twimg.com`）載入：照片使用 `name=small`，影片與 GIF 使用 X API 的預覽圖 |
 | 逾時 | Worker 最長 15 分鐘；超過 16 分鐘仍未完成的工作會回報逾時 |
 
 ### 部署
@@ -209,7 +213,8 @@ flowchart LR
 
 - `web/vendor/leokit/`：LeoKit **v0.1.0**（目前最新版）的建置產物：`tokens.css`（語意 token）、`leokit.css`（`.lk-*` 元件樣式）、`leokit.iife.js`（`window.LeoKit` 元件工廠）。
 - 畫面全部由 LeoKit 元件組成：`AppBar`、`Card`、`EmptyState`、`Tip`、`TextField`、`Checkbox`、`Button`、`Spinner`、`Badge`、`Progress`、`Banner`、`List`／`ListRow`；管理後台另外使用 `Table`、`Chip`、`Tabs`、`Combobox`、`Dialog`。
-- 檔案：`auth.js`（登入）、`common.js`（API 呼叫、欄位、對話框等共用工具）、`admin.js`（管理後台）、`app.js`（下載頁、登入畫面與路由）。
+- 檔案：`auth.js`（登入）、`common.js`（API 呼叫、欄位、對話框等共用工具）、`admin.js`（管理後台）、`app.js`（下載頁、Gallery、登入畫面與路由）。
+- **Gallery**：下載完成後以縮圖網格列出所有檔案（影片與 GIF 標示種類與長度，縮圖載入失敗時改顯示種類）。每個縮圖都是可切換的按鈕（`aria-pressed`，鍵盤也能勾選），有「全選」與「取消全選」。沒有勾選時「全部下載（zip）」是主要按鈕；勾選後改由「下載選取的 N 個」擔任主要按鈕，畫面上只有一個主要按鈕。
 - 主題跟隨系統的淺色／深色設定；深色主題的卡片改用 flat（LeoKit Card 規範）。
 - 依 LeoKit 規範處理：欄位錯誤態（紅框加圖示加文字，焦點移到錯誤欄位）、狀態以圖示加文字的 `Badge` 表達、超過 1 秒才顯示進度條、畫面上只保留一個主要按鈕。
 
@@ -230,7 +235,7 @@ flowchart LR
   - 使用者登入憑證：選擇使用者後，寄送重設密碼的驗證碼，或讓對方在所有裝置登出。passkey 只能由使用者本人登入後移除（Cognito 的限制）。
 - 對話框使用原生 `dialog`（焦點鎖、Esc 關閉交給瀏覽器），外觀沿用 LeoKit Dialog；破壞性操作的確認按鈕使用 destructive 樣式。
 - 是否為管理員由 API 依驗證過的 token 判斷，前端只用來決定是否顯示。
-- 因為 token 存在 `localStorage`，頁面以 Content-Security-Policy 限制只能載入本站的程式與樣式，並只允許連線到本站與 Cognito。
+- 因為 token 存在 `localStorage`，頁面以 Content-Security-Policy 限制只能載入本站的程式與樣式，並只允許連線到本站與 Cognito；圖片另外允許 Gallery 縮圖所在的 `pbs.twimg.com`。
 
 `web/config.json` 由部署腳本產生、不進版控，格式見 `web/config.example.json`。
 
@@ -295,9 +300,17 @@ scripts/update-leokit.sh v0.2.0   # 省略參數則重新建置 VERSION 記錄�
   "tweets_without_media": [],
   "error": null,
   "download_url": "https://….s3.ap-northeast-1.amazonaws.com/archives/3f0c….zip?X-Amz-…",
-  "download_expires_at": "2026-09-27T13:00:00+00:00"
+  "download_expires_at": "2026-09-27T13:00:00+00:00",
+  "files": [
+    {"key": "alice/123_1.jpg", "type": "photo", "tweet_id": "123", "size": 482113, "thumbnail_url": "https://pbs.twimg.com/media/…?format=jpg&name=small", "duration_ms": null},
+    {"key": "alice/123_2.mp4", "type": "video", "tweet_id": "123", "size": 8123456, "thumbnail_url": "https://pbs.twimg.com/…/img/….jpg", "duration_ms": 15250}
+  ]
 }
 ```
+
+`POST /api/jobs/{job_id}/selections`：把 Gallery 勾選的檔案重新打包，body 為 `{"keys": ["alice/123_2.mp4"]}`，回應 `202`。`keys` 必須是這個工作 `files` 中的儲存鍵；同一組檔案（不論順序）會沿用同一次打包，每個工作最多打包 20 次（超過回應 `429`），工作還沒完成時回應 `409`。
+
+`GET /api/jobs/{job_id}/selections/{selection_id}`：查詢打包狀態（`pending`、`running`、`succeeded`、`failed`）；完成時附上 `download_url` 與 `download_expires_at`。
 
 ## Log（XMDLogger）
 

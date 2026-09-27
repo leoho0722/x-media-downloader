@@ -17,6 +17,9 @@ VIDEO_EXTENSION = "mp4"
 ORIGINAL_PHOTO_SIZE = "orig"
 """``name`` 查詢參數中代表原始尺寸照片的值。"""
 
+THUMBNAIL_PHOTO_SIZE = "small"
+"""``name`` 查詢參數中代表縮圖（最長邊約 680 像素）的值。"""
+
 _RESOLUTION = re.compile(r"/(\d+)x(\d+)/")
 """影片網址內嵌的解析度，例如 ``/vid/avc1/1280x720/abc.mp4``。"""
 
@@ -45,6 +48,15 @@ def best_photo_url(url: str) -> ResolvedMedia:
     Raises:
         MediaResolutionError: 無法從網址判斷圖片格式。
     """
+    return _photo_url(url, ORIGINAL_PHOTO_SIZE)
+
+
+def _photo_url(url: str, size: str) -> ResolvedMedia:
+    """把照片網址改寫成指定尺寸（``name`` 查詢參數）的圖片。
+
+    Raises:
+        MediaResolutionError: 無法從網址判斷圖片格式。
+    """
     parts = urlsplit(url)
     query = dict(parse_qsl(parts.query))
     path = PurePosixPath(parts.path)
@@ -58,7 +70,7 @@ def best_photo_url(url: str) -> ResolvedMedia:
         raise MediaResolutionError(f"無法判斷照片格式：{url}")
 
     query["format"] = image_format
-    query["name"] = ORIGINAL_PHOTO_SIZE
+    query["name"] = size
     rewritten = urlunsplit(
         (parts.scheme, parts.netloc, str(path), urlencode(query), "")
     )
@@ -104,3 +116,19 @@ def resolve_media(media: Media) -> ResolvedMedia:
         case MediaType.VIDEO | MediaType.ANIMATED_GIF:
             variant = best_video_variant(media.variants)
             return ResolvedMedia(url=variant.url, extension=VIDEO_EXTENSION)
+
+
+def thumbnail_url(media: Media) -> str | None:
+    """回傳媒體的縮圖網址，供網頁預覽；沒有縮圖時回傳 ``None``。
+
+    照片使用 X 的縮圖尺寸（``name=small``），影片與 GIF 動畫使用 X 提供的
+    預覽圖。
+    """
+    if media.type is MediaType.PHOTO:
+        if not media.url:
+            return None
+        try:
+            return _photo_url(media.url, THUMBNAIL_PHOTO_SIZE).url
+        except MediaResolutionError:
+            return None
+    return media.preview_url

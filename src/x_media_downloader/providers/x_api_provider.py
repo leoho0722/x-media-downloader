@@ -46,7 +46,9 @@ _QUERY_PARAMS = {
             "referenced_tweets.id.attachments.media_keys",
         )
     ),
-    "media.fields": "media_key,type,url,variants",
+    "media.fields": (
+        "media_key,type,url,variants,preview_image_url,duration_ms"
+    ),
     "user.fields": "username",
 }
 """查詢推文時固定帶入的欄位與 expansions。
@@ -255,4 +257,17 @@ def _to_media(data: JSON) -> Media | None:
             for v in data.get("variants", [])
             if v.get("url")
         ),
+        preview_url=data.get("preview_image_url"),
+        duration_ms=_optional_int(data.get("duration_ms")),
     )
+
+
+def _optional_int(value: object) -> int | None:
+    """把數字欄位轉成整數；缺漏或格式不正確時回傳 ``None``。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    return None

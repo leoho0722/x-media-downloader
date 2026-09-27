@@ -273,11 +273,17 @@ class FakeLauncher:
         self.launched: list[str] = []
         """已啟動的工作 ID。"""
 
-    def launch(self, job_id: str) -> None:
-        """記錄工作 ID，或拋出預設的例外。"""
+        self.selections: list[tuple[str, str]] = []
+        """已啟動的打包請求（工作 ID、選取 ID）。"""
+
+    def launch(self, job_id: str, selection_id: str | None = None) -> None:
+        """記錄啟動請求，或拋出預設的例外。"""
         if self.error is not None:
             raise self.error
-        self.launched.append(job_id)
+        if selection_id:
+            self.selections.append((job_id, selection_id))
+        else:
+            self.launched.append(job_id)
 
 
 class FakeCognitoIdp:

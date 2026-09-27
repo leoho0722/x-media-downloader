@@ -191,6 +191,11 @@ Resources:
             Status: Enabled
             Prefix: archives/
             ExpirationInDays: !Ref ArchiveRetentionDays
+          # 個別檔案：Gallery 勾選後重新打包時使用。
+          - Id: ExpireMedia
+            Status: Enabled
+            Prefix: media/
+            ExpirationInDays: !Ref ArchiveRetentionDays
           - Id: AbortIncompleteUploads
             Status: Enabled
             AbortIncompleteMultipartUpload:
@@ -519,6 +524,18 @@ Resources:
             RestApiId: !Ref DownloaderApi
             Path: /api/jobs/{job_id}
             Method: get
+        CreateSelection:
+          Type: Api
+          Properties:
+            RestApiId: !Ref DownloaderApi
+            Path: /api/jobs/{job_id}/selections
+            Method: post
+        GetSelection:
+          Type: Api
+          Properties:
+            RestApiId: !Ref DownloaderApi
+            Path: /api/jobs/{job_id}/selections/{selection_id}
+            Method: get
         GetQuota:
           Type: Api
           Properties:
@@ -574,7 +591,7 @@ Resources:
     Metadata:
       BuildMethod: makefile
     Properties:
-      Description: 下載媒體、打包 zip 並上傳 S3。
+      Description: 下載媒體、打包 zip 並上傳 S3；也負責重新打包使用者選取的檔案。
       CodeUri: .
       Handler: x_media_downloader.serverless.worker.handler
       MemorySize: !Ref WorkerMemorySize
@@ -585,6 +602,9 @@ Resources:
         - DynamoDBCrudPolicy:
             TableName: !Ref JobsTable
         - S3WritePolicy:
+            BucketName: !Ref ArchiveBucket
+        # 重新打包選取的檔案時讀取個別檔案。
+        - S3ReadPolicy:
             BucketName: !Ref ArchiveBucket
         - SSMParameterReadPolicy:
             ParameterName: !Ref BearerTokenParameterName
