@@ -1,0 +1,35 @@
+{
+  "name": "x-media-downloader",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+  "containerEnv": {
+    // uv 快取與工作目錄位於不同檔案系統，改用複製避免 hardlink 警告。
+    "UV_LINK_MODE": "copy"
+  },
+  // 建立容器後依 uv.lock 安裝所有相依套件（含 dev 群組）。
+  "postCreateCommand": "uv sync --locked",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-python.python",
+        "charliermarsh.ruff"
+      ],
+      "settings": {
+        "python.defaultInterpreterPath": "${containerWorkspaceFolder}/.venv/bin/python",
+        "python.testing.pytestEnabled": true,
+        "python.testing.pytestArgs": ["tests"],
+        "[python]": {
+          "editor.defaultFormatter": "charliermarsh.ruff",
+          "editor.formatOnSave": true,
+          "editor.codeActionsOnSave": {
+            "source.fixAll.ruff": "explicit",
+            "source.organizeImports.ruff": "explicit"
+          },
+          // PEP 8：每行最多 79 個字元。
+          "editor.rulers": [79]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,84 @@
+[project]
+name = "x-media-downloader"
+version = "0.1.0"
+description = "Download the highest-quality photos and videos from X posts."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.14"
+dependencies = [
+    "anyio>=4.15.1",
+    "httpx>=0.28.1",
+    "pydantic>=2.13.5",
+    "pydantic-settings>=2.15.0",
+    "rich>=15.0.0",
+    "typer>=0.27.2",
+]
+
+[project.scripts]
+xmd = "x_media_downloader.cli:app"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+    "pytest-asyncio>=1.4.0",
+    "respx>=0.23.1",
+    "ruff>=0.16.9",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.19,<0.13"]
+build-backend = "uv_build"
+
+[tool.ruff]
+# PEP 8：每行最多 79 個字元。
+line-length = 79
+target-version = "py314"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E",     # pycodestyle errors（PEP 8）
+    "W",     # pycodestyle warnings（PEP 8）
+    "F",     # Pyflakes
+    "I",     # isort
+    "N",     # pep8-naming
+    "D",     # pydocstyle（PEP 257）
+    "UP",    # pyupgrade
+    "B",     # flake8-bugbear
+    "A",     # flake8-builtins
+    "C4",    # flake8-comprehensions
+    "SIM",   # flake8-simplify
+    "PTH",   # flake8-use-pathlib
+    "ASYNC", # flake8-async
+    "PT",    # flake8-pytest-style
+    "RET",   # flake8-return
+    "RUF",   # Ruff 專屬規則
+]
+ignore = [
+    # docstring 以正體中文撰寫，句尾使用全形「。」而非半形句點。
+    "D400",
+    "D415",
+]
+# 正體中文註解使用的全形標點符號。
+allowed-confusables = ["，", "：", "；", "（", "）", "！", "？"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "pep257"
+
+[tool.ruff.lint.per-file-ignores]
+# 測試函式以名稱描述情境，不另外撰寫 docstring。
+"tests/**" = ["D103"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["x_media_downloader"]
+
+[tool.ruff.format]
+quote-style = "double"
+docstring-code-format = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = ["--strict-markers", "--strict-config", "-ra"]
