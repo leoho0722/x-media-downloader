@@ -134,7 +134,7 @@ class MediaDownloader:
     async def download(self, task: DownloadTask) -> DownloadResult:
         """下載單一任務，並重試暫時性錯誤。"""
         if not self._overwrite and await self._storage.exists(task.key):
-            logger.info("略過已存在的檔案", key=task.key)
+            logger.debug("略過已存在的檔案", key=task.key)
             return DownloadResult(task, DownloadStatus.SKIPPED)
 
         attempt = 0

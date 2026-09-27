@@ -84,7 +84,7 @@ def test_log_settings_are_case_insensitive(
 def test_log_settings_defaults() -> None:
     settings = Settings()
 
-    assert settings.log_level is None
+    assert settings.log_level is LogLevel.INFO
     assert settings.log_format is LogFormat.AUTO
 
 

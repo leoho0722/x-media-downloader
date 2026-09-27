@@ -7,7 +7,7 @@ from typing import Any
 import boto3
 from botocore.config import Config
 
-from x_media_downloader.logger import LogLevel, configure_logging
+from x_media_downloader.logger import configure_logging
 from x_media_downloader.serverless.archive import ArchiveStore
 from x_media_downloader.serverless.config import ServerlessSettings
 from x_media_downloader.serverless.jobs import JobRepository
@@ -26,9 +26,9 @@ def settings() -> ServerlessSettings:
 
 @cache
 def setup_logging() -> None:
-    """設定 XMDLogger：預設 ``INFO``，在 Lambda 上輸出 JSON 給 CloudWatch。"""
+    """設定 XMDLogger：在 Lambda 上輸出 JSON 給 CloudWatch。"""
     config = settings()
-    configure_logging(config.log_level or LogLevel.INFO, config.log_format)
+    configure_logging(config.log_level, config.log_format)
 
 
 @cache

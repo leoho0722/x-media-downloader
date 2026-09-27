@@ -76,7 +76,7 @@ uv run xmd download https://x.com/someone/status/1234567890123456789 --include-q
 | `--overwrite` | 覆寫已存在的檔案（預設略過） |
 | `-c, --concurrency` | 同時下載數量（預設 `XMD_CONCURRENCY` 或 4） |
 | `--env-file` | 改用指定的設定檔，取代 `./.env` |
-| `-v, --verbose` | 在 stderr 顯示處理過程的 log；`-vv` 再加上除錯訊息 |
+| `-v, --verbose` | log 加上除錯訊息（每個請求與檔案的細節） |
 
 結束代碼：`0` 全部成功（含略過已存在的檔案）、`1` 有推文或檔案失敗、`2` 參數或設定錯誤。
 
@@ -91,7 +91,7 @@ uv run xmd download https://x.com/someone/status/1234567890123456789 --include-q
 | `XMD_CONCURRENCY` | `4` | 同時下載數量（1～32） |
 | `XMD_TIMEOUT` | `30` | HTTP 逾時秒數 |
 | `XMD_RETRIES` | `2` | 下載遇到網路錯誤、HTTP 429/5xx 時的重試次數（0～10） |
-| `XMD_LOG_LEVEL` | CLI `WARNING`／Lambda `INFO` | log 最低等級：`DEBUG`、`INFO`、`WARNING`、`ERROR`（不分大小寫） |
+| `XMD_LOG_LEVEL` | `INFO` | log 最低等級：`DEBUG`、`INFO`、`WARNING`、`ERROR`（不分大小寫） |
 | `XMD_LOG_FORMAT` | `auto` | `auto`（Lambda 用 JSON、其餘用文字）、`text` 或 `json` |
 
 ## 第二版：AWS Lambda + Web 介面
@@ -235,7 +235,7 @@ with log_context(job_id=job.id):  # 區塊內的每一筆 log 都會帶上 job_i
 2026-09-27 12:00:02 警告 downloader｜下載失敗，稍後重試（key=alice/100_2.mp4，error=HTTP 503，attempt=1，wait_seconds=1.0）
 ```
 
-CLI 預設只顯示警告與錯誤；加上 `-v` 顯示處理過程，`-vv` 再加上除錯訊息，也可以用 `XMD_LOG_LEVEL` 設定。
+CLI 與 Lambda 預設都顯示 `INFO` 以上的 log；CLI 加上 `-v` 會再顯示除錯訊息，也可以用 `XMD_LOG_LEVEL` 調整。
 
 **CloudWatch**（在 Lambda 上自動改用 JSON，每行一個物件，中文不跳脫）：
 

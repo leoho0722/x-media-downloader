@@ -223,39 +223,40 @@ def test_download_rejects_invalid_settings(
 
 
 @pytest.mark.usefixtures("token")
-def test_verbose_shows_progress_logs(respx_mock: respx.MockRouter) -> None:
+def test_progress_logs_are_shown_by_default(
+    respx_mock: respx.MockRouter,
+) -> None:
     respx_mock.get(TWEETS_URL).respond(
         json={"data": [{"id": "100", "author_id": "1"}]}
     )
 
-    quiet = runner.invoke(app, ["download", "100"])
-    verbose = runner.invoke(app, ["download", "100", "-v"])
+    result = runner.invoke(app, ["download", "100"])
 
-    assert "資訊 service｜開始下載推文媒體" not in quiet.output
     assert (
         "資訊 service｜開始下載推文媒體（tweets=1，include_quoted=False）"
-        in (verbose.output)
+        in result.output
     )
-    assert "資訊 service｜推文沒有媒體（tweet_id=100）" in verbose.output
-    assert "除錯 x_api｜查詢 X API" not in verbose.output
+    assert "資訊 service｜推文沒有媒體（tweet_id=100）" in result.output
+    assert "除錯 x_api｜查詢 X API" not in result.output
 
 
 @pytest.mark.usefixtures("token")
-def test_double_verbose_shows_debug_logs(respx_mock: respx.MockRouter) -> None:
+def test_verbose_shows_debug_logs(respx_mock: respx.MockRouter) -> None:
     respx_mock.get(TWEETS_URL).respond(json={"data": []})
 
-    result = runner.invoke(app, ["download", "100", "-vv"])
+    result = runner.invoke(app, ["download", "100", "-v"])
 
     assert "除錯 x_api｜查詢 X API（tweets=1）" in result.output
 
 
 @pytest.mark.usefixtures("token")
-def test_log_level_setting_applies_without_verbose(
+def test_log_level_setting_hides_progress_logs(
     monkeypatch: pytest.MonkeyPatch, respx_mock: respx.MockRouter
 ) -> None:
-    monkeypatch.setenv("XMD_LOG_LEVEL", "info")
+    monkeypatch.setenv("XMD_LOG_LEVEL", "warning")
     respx_mock.get(TWEETS_URL).respond(json={"data": []})
 
     result = runner.invoke(app, ["download", "100"])
 
-    assert "資訊 x_api｜X API 回傳推文" in result.output
+    assert "資訊 x_api｜X API 回傳推文" not in result.output
+    assert "警告 service｜無法取得推文（tweet_id=100" in result.output

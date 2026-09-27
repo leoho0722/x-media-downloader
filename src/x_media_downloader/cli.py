@@ -28,9 +28,6 @@ EXIT_FAILURE = 1
 EXIT_USAGE = 2
 """參數或設定錯誤時的結束代碼（與 Typer 的用法錯誤一致）。"""
 
-DEFAULT_LOG_LEVEL = LogLevel.WARNING
-"""CLI 預設只顯示警告與錯誤的 log，避免與下載結果重複。"""
-
 app = typer.Typer(
     help="下載 X 貼文中最高畫質的照片與影片。",
     no_args_is_help=True,
@@ -121,14 +118,13 @@ def download(
         ),
     ] = None,
     verbose: Annotated[
-        int,
+        bool,
         typer.Option(
             "--verbose",
             "-v",
-            count=True,
-            help="在 stderr 顯示處理過程的 log；-vv 再加上除錯訊息。",
+            help="log 加上除錯訊息（每個請求與檔案的細節）。",
         ),
-    ] = 0,
+    ] = False,
 ) -> None:
     """下載一或多則推文的照片與影片；說明文字由 ``help`` 參數提供。"""
     try:
@@ -140,7 +136,8 @@ def download(
         env_file, output_dir=output_dir, concurrency=concurrency
     )
     configure_logging(
-        _log_level(verbose, settings.log_level), settings.log_format
+        LogLevel.DEBUG if verbose else settings.log_level,
+        settings.log_format,
     )
     console.print(
         f"正在下載 {len(tweet_ids)} 則推文到 "
@@ -177,15 +174,6 @@ def _load_settings(env_file: Path | None, **overrides: Any) -> Settings:
         return Settings(_env_file=env_file, **values)  # type: ignore[call-arg]
     except ValidationError as exc:
         _fail(f"設定值不正確：\n{exc}", EXIT_USAGE)
-
-
-def _log_level(verbose: int, configured: LogLevel | None) -> LogLevel:
-    """決定 log 等級：``-v`` 選項優先，其次 ``XMD_LOG_LEVEL``。"""
-    if verbose >= 2:
-        return LogLevel.DEBUG
-    if verbose == 1:
-        return LogLevel.INFO
-    return configured or DEFAULT_LOG_LEVEL
 
 
 def _fail(message: str, code: int) -> NoReturn:

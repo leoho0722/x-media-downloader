@@ -38,11 +38,8 @@ class Settings(BaseSettings):
     x_api_bearer_token: SecretStr | None = None
     """X API v2 的 App-only Bearer Token（``XMD_X_API_BEARER_TOKEN``）。"""
 
-    log_level: LogLevel | None = None
-    """最低 log 等級（``XMD_LOG_LEVEL``）。
-
-    未設定時 CLI 為 ``WARNING``（可用 ``-v`` 調整）、Lambda 為 ``INFO``。
-    """
+    log_level: LogLevel = LogLevel.INFO
+    """最低 log 等級（``XMD_LOG_LEVEL``）；CLI 的 ``-v`` 會改為 ``DEBUG``。"""
 
     log_format: LogFormat = LogFormat.AUTO
     """log 輸出格式（``XMD_LOG_FORMAT``）：``auto``、``text`` 或 ``json``。"""
