@@ -64,7 +64,7 @@ Parameters:
     Type: Number
     Default: 1
     MinValue: 1
-    Description: zip 檔與工作紀錄的保留天數。
+    Description: 下載的檔案、zip 檔與工作紀錄的保留天數。
   DownloadUrlExpiresSeconds:
     Type: Number
     Default: 3600
@@ -191,7 +191,7 @@ Resources:
             Status: Enabled
             Prefix: archives/
             ExpirationInDays: !Ref ArchiveRetentionDays
-          # 個別檔案：Gallery 勾選後重新打包時使用。
+          # 個別檔案：使用者按下下載時從這裡打包成 zip。
           - Id: ExpireMedia
             Status: Enabled
             Prefix: media/
@@ -591,7 +591,7 @@ Resources:
     Metadata:
       BuildMethod: makefile
     Properties:
-      Description: 下載媒體、打包 zip 並上傳 S3；也負責重新打包使用者選取的檔案。
+      Description: 下載媒體並上傳 S3；使用者按下下載時把檔案打包成 zip。
       CodeUri: .
       Handler: x_media_downloader.serverless.worker.handler
       MemorySize: !Ref WorkerMemorySize
@@ -603,7 +603,7 @@ Resources:
             TableName: !Ref JobsTable
         - S3WritePolicy:
             BucketName: !Ref ArchiveBucket
-        # 重新打包選取的檔案時讀取個別檔案。
+        # 打包 zip 時讀取個別檔案。
         - S3ReadPolicy:
             BucketName: !Ref ArchiveBucket
         - SSMParameterReadPolicy:

@@ -6,7 +6,7 @@
 - 透過 **X 官方 REST API v2**（App-only Bearer Token）取得推文
 - Provider 架構：推文來源與下載流程解耦，方便日後擴充
 - **第一版：CLI**（`xmd`）
-- **第二版：AWS Lambda（Serverless）+ Web 介面**，下載結果打包成 zip 並提供限時下載連結
+- **第二版：AWS Lambda（Serverless）+ Web 介面**，下載完成後在 Gallery 挑選檔案，按下下載時才打包成 zip 並提供限時下載連結
 - Web 介面採用 **LeoKit Design System**，以 **Cognito 邀請制登入**（密碼或 passkey），每人每日有下載工作上限
 - 管理員有獨立的**管理後台**：邀請使用者（寄信額度用完時自動排到隔天寄送）、管理帳號、查看用量、更換 X API Bearer Token
 - **XMDLogger**：以正體中文輸出 log，terminal 為易讀文字、CloudWatch 為可查詢的 JSON
@@ -115,7 +115,7 @@ flowchart LR
     WorkerFn -->|Bearer Token| SSM["SSM Parameter Store"]
     WorkerFn -->|GET /2/tweets| XAPI["X API v2"]
     WorkerFn -->|下載媒體| CDN["X 媒體 CDN"]
-    WorkerFn -->|上傳 zip 與個別檔案| Archive[("S3<br/>zip 與個別檔案（lifecycle 1 天）")]
+    WorkerFn -->|"上傳個別檔案；按下下載時打包 zip"| Archive[("S3<br/>個別檔案與 zip（lifecycle 1 天）")]
     WorkerFn -->|更新狀態| DDB
     ApiFn -.->|presigned URL| Archive
     ApiFn -->|"邀請（管理後台）"| Invites[("DynamoDB<br/>邀請（TTL）")]
@@ -132,9 +132,9 @@ flowchart LR
 
 1. 使用者在 Cognito managed login 以密碼或 passkey 登入，Web 介面以 Authorization Code + PKCE 取得 token；之後每個 API 請求都在 `Authorization` 標頭帶上 ID token，由 API Gateway 的 Cognito authorizer 驗證。
 2. Web 介面送出 `POST /api/jobs`，API Lambda 先扣除使用者今天的配額，再建立工作（DynamoDB）並**非同步**呼叫 Worker Lambda，立即回應工作 ID。
-3. Worker Lambda 從 SSM 讀取 Bearer Token，重用第一版的下載流程（`service.run_download`）把媒體下載到 `/tmp`，上傳個別檔案（`media/`）與全部檔案的 zip（`archives/`），最後更新工作狀態與檔案清單。
+3. Worker Lambda 從 SSM 讀取 Bearer Token，重用第一版的下載流程（`service.run_download`）把媒體下載到 `/tmp`，把個別檔案上傳到 S3（`media/`），最後更新工作狀態與檔案清單。這時**不打包 zip**。
 4. Web 介面輪詢 `GET /api/jobs/{job_id}`（間隔 2 秒起逐步拉長到 10 秒）；完成後先顯示 **Gallery**：縮圖網格（照片、影片、GIF），可以勾選要下載的檔案，或「全部下載（zip）」。每位使用者只能查詢自己的工作。
-5. 下載勾選的檔案時，Web 介面送出 `POST /api/jobs/{job_id}/selections`，Worker 從 S3 串流讀取選取的個別檔案、重新打包成 zip；Web 介面輪詢到完成後自動開始下載。同一組檔案只會打包一次，全選時直接下載全部檔案的 zip。
+5. 使用者按下「全部下載」或「下載選取的 N 個」時，Web 介面才送出 `POST /api/jobs/{job_id}/selections`（全部下載時為所有檔案），Worker 從 S3 串流讀取這些檔案、打包成 zip（`archives/`）；Web 介面輪詢到完成後自動開始下載。同一組檔案只會打包一次，之後再按直接沿用。
 
 邀請使用者（管理員）：
 
@@ -151,7 +151,7 @@ flowchart LR
 | 管理後台 | `admins` 群組的使用者可以使用：邀請管理（一次最多 10 位，寄信額度用完時排到隔天自動寄送）、使用者管理、用量總覽、憑證管理 |
 | 用量限制 | 每人每日 20 個下載工作（`Asia/Taipei` 零點重置，超過回應 `429`）；整個 API 另有每秒 5 次、瞬間 10 次的流量上限 |
 | 單次上限 | 每個工作最多 20 則推文 |
-| 保留期限 | zip 檔、個別檔案與工作紀錄保留 1 天；下載連結有效 1 小時（每次查詢會重新簽發） |
+| 保留期限 | 個別檔案、zip 檔與工作紀錄保留 1 天；zip 下載連結有效 1 小時（每次查詢會重新簽發） |
 | Gallery 縮圖 | 直接從 X 的 CDN（`pbs.twimg.com`）載入：照片使用 `name=small`，影片與 GIF 使用 X API 的預覽圖 |
 | 逾時 | Worker 最長 15 分鐘；超過 16 分鐘仍未完成的工作會回報逾時 |
 
@@ -201,7 +201,7 @@ flowchart LR
 | `EmailDailyLimit` | `50` | Cognito 每天可以寄出的信件數量；調低可保留額度給忘記密碼等信件 |
 | `ApiRateLimit` / `ApiBurstLimit` | `5` / `10` | 整個 API 的每秒請求數與瞬間請求數上限（所有使用者共用） |
 | `MaxTweetsPerJob` | `20` | 每個工作最多推文數 |
-| `ArchiveRetentionDays` | `1` | zip 檔與工作紀錄保留天數 |
+| `ArchiveRetentionDays` | `1` | 下載的檔案、zip 檔與工作紀錄保留天數 |
 | `DownloadUrlExpiresSeconds` | `3600` | 下載連結有效秒數 |
 | `WorkerMemorySize` | `1024` | Worker 記憶體（MB） |
 | `WorkerEphemeralStorageSize` | `2048` | Worker `/tmp` 空間（MB），需容納一次下載的所有媒體 |
@@ -214,7 +214,7 @@ flowchart LR
 - `web/vendor/leokit/`：LeoKit **v0.1.0**（目前最新版）的建置產物：`tokens.css`（語意 token）、`leokit.css`（`.lk-*` 元件樣式）、`leokit.iife.js`（`window.LeoKit` 元件工廠）。
 - 畫面全部由 LeoKit 元件組成：`AppBar`、`Card`、`EmptyState`、`Tip`、`TextField`、`Checkbox`、`Button`、`Spinner`、`Badge`、`Progress`、`Banner`、`List`／`ListRow`；管理後台另外使用 `Table`、`Chip`、`Tabs`、`Combobox`、`Dialog`。
 - 檔案：`auth.js`（登入）、`common.js`（API 呼叫、欄位、對話框等共用工具）、`admin.js`（管理後台）、`app.js`（下載頁、Gallery、登入畫面與路由）。
-- **Gallery**：下載完成後以縮圖網格列出所有檔案（影片與 GIF 標示種類與長度，縮圖載入失敗時改顯示種類）。每個縮圖都是可切換的按鈕（`aria-pressed`，鍵盤也能勾選），有「全選」與「取消全選」。沒有勾選時「全部下載（zip）」是主要按鈕；勾選後改由「下載選取的 N 個」擔任主要按鈕，畫面上只有一個主要按鈕。
+- **Gallery**：下載完成後以縮圖網格列出所有檔案（影片與 GIF 標示種類與長度，縮圖載入失敗時改顯示種類）。每個縮圖都是可切換的按鈕（`aria-pressed`，鍵盤也能勾選），有「全選」與「取消全選」。沒有勾選時「全部下載（zip）」是主要按鈕；勾選後改由「下載選取的 N 個」擔任主要按鈕，畫面上只有一個主要按鈕。按下後才請後端打包 zip，打包期間按鈕顯示載入狀態，另一個下載按鈕暫時停用。
 - 主題跟隨系統的淺色／深色設定；深色主題的卡片改用 flat（LeoKit Card 規範）。
 - 依 LeoKit 規範處理：欄位錯誤態（紅框加圖示加文字，焦點移到錯誤欄位）、狀態以圖示加文字的 `Badge` 表達、超過 1 秒才顯示進度條、畫面上只保留一個主要按鈕。
 
@@ -287,7 +287,7 @@ scripts/update-leokit.sh v0.2.0   # 省略參數則重新建置 VERSION 記錄�
 }
 ```
 
-`GET /api/jobs/{job_id}`：查詢自己的工作（別人的工作一律回應 `404`）。`status` 為 `pending`、`running`、`succeeded` 或 `failed`；成功時附上 `download_url` 與 `download_expires_at`。
+`GET /api/jobs/{job_id}`：查詢自己的工作（別人的工作一律回應 `404`）。`status` 為 `pending`、`running`、`succeeded` 或 `failed`；成功時附上檔案清單 `files`，`expires_at` 是檔案與工作紀錄的保留期限。這時還沒有 zip，要下載時請用下面的 selections API。
 
 ```json
 {
@@ -299,8 +299,7 @@ scripts/update-leokit.sh v0.2.0   # 省略參數則重新建置 VERSION 記錄�
   "failures": [],
   "tweets_without_media": [],
   "error": null,
-  "download_url": "https://….s3.ap-northeast-1.amazonaws.com/archives/3f0c….zip?X-Amz-…",
-  "download_expires_at": "2026-09-27T13:00:00+00:00",
+  "expires_at": "2026-09-28T12:00:00+00:00",
   "files": [
     {"key": "alice/123_1.jpg", "type": "photo", "tweet_id": "123", "size": 482113, "thumbnail_url": "https://pbs.twimg.com/media/…?format=jpg&name=small", "duration_ms": null},
     {"key": "alice/123_2.mp4", "type": "video", "tweet_id": "123", "size": 8123456, "thumbnail_url": "https://pbs.twimg.com/…/img/….jpg", "duration_ms": 15250}
@@ -308,9 +307,9 @@ scripts/update-leokit.sh v0.2.0   # 省略參數則重新建置 VERSION 記錄�
 }
 ```
 
-`POST /api/jobs/{job_id}/selections`：把 Gallery 勾選的檔案重新打包，body 為 `{"keys": ["alice/123_2.mp4"]}`，回應 `202`。`keys` 必須是這個工作 `files` 中的儲存鍵；同一組檔案（不論順序）會沿用同一次打包，每個工作最多打包 20 次（超過回應 `429`），工作還沒完成時回應 `409`。
+`POST /api/jobs/{job_id}/selections`：把要下載的檔案打包成 zip，body 為 `{"keys": ["alice/123_2.mp4"]}`，回應 `202`。「全部下載」時 `keys` 為所有檔案。`keys` 必須是這個工作 `files` 中的儲存鍵；同一組檔案（不論順序）會沿用同一次打包，每個工作最多打包 20 組不同的檔案（超過回應 `429`），工作還沒完成時回應 `409`。
 
-`GET /api/jobs/{job_id}/selections/{selection_id}`：查詢打包狀態（`pending`、`running`、`succeeded`、`failed`）；完成時附上 `download_url` 與 `download_expires_at`。
+`GET /api/jobs/{job_id}/selections/{selection_id}`：查詢打包狀態（`pending`、`running`、`succeeded`、`failed`）；完成時附上 `download_url` 與 `download_expires_at`。下載檔名為 `x-media-<建立時間>.zip`，只選取部分檔案時為 `x-media-<建立時間>-selected-<檔案數>.zip`。
 
 ## Log（XMDLogger）
 
@@ -368,13 +367,13 @@ fields @timestamp, level_label, logger, message
 | `serverless/admin_api.py` | 管理後台 API（限 `admins` 群組） |
 | `serverless/users.py` | Cognito 使用者管理：列出帳號、停用／啟用、管理員、重設密碼、登出所有裝置 |
 | `serverless/credentials.py` | X API Bearer Token 的狀態與更換（SSM SecureString） |
-| `serverless/worker.py` | 第二版 Worker Lambda：下載、打包 zip、上傳 S3 |
+| `serverless/worker.py` | 第二版 Worker Lambda：下載並上傳個別檔案；按下下載時打包 zip |
 | `serverless/jobs.py` | 下載工作模型與 DynamoDB 儲存庫 |
 | `serverless/usage.py` | 每人每日配額（DynamoDB 條件式計數）與 Cognito 的每日寄信額度 |
 | `serverless/invitations.py` | 邀請使用者：Cognito 建立帳號／重寄、寄信額度用完時排程 |
 | `serverless/messages.py` | Cognito 自訂訊息 Lambda：附網址的邀請信、記錄寄信數量 |
 | `serverless/invitation_sender.py` | 排程 Lambda：每小時寄出到期的邀請 |
-| `serverless/archive.py` | zip 打包、S3 上傳與 presigned URL |
+| `serverless/archive.py` | 個別檔案上傳、從 S3 串流打包 zip 與 presigned URL |
 | `web/` | 第二版 Web 介面（LeoKit Design System，原生 JS） |
 | `template.yaml` | 第二版 AWS 基礎設施（SAM） |
 

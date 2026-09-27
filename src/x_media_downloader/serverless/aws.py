@@ -132,7 +132,7 @@ def web_url() -> str:
 
 @cache
 def archive_store() -> ArchiveStore:
-    """回傳 zip 檔的 S3 儲存空間。"""
+    """回傳個別檔案與 zip 檔的 S3 儲存空間。"""
     return ArchiveStore(
         boto3.client("s3", config=S3_CONFIG), settings().archive_bucket
     )

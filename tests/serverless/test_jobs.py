@@ -63,7 +63,6 @@ def test_mark_succeeded_records_results(repository: JobRepository) -> None:
 
     repository.mark_succeeded(
         job.id,
-        archive_key="archives/x.zip",
         saved=3,
         failures=[FetchFailure("2", "找不到")],
         tweets_without_media=["9"],
@@ -72,7 +71,6 @@ def test_mark_succeeded_records_results(repository: JobRepository) -> None:
     done = repository.get(job.id)
     assert done is not None
     assert done.status is JobStatus.SUCCEEDED
-    assert done.archive_key == "archives/x.zip"
     assert done.saved == 3
     assert done.failures == (FetchFailure("2", "找不到"),)
     assert done.tweets_without_media == ("9",)
@@ -88,7 +86,8 @@ def test_mark_failed_records_error(repository: JobRepository) -> None:
     assert failed is not None
     assert failed.status is JobStatus.FAILED
     assert failed.error == "認證失敗"
-    assert failed.archive_key is None
+    assert failed.saved == 0
+    assert failed.files == ()
 
 
 @pytest.mark.parametrize(
@@ -130,9 +129,7 @@ STALE_AFTER = timedelta(minutes=16)
 def test_mark_succeeded_records_files(repository: JobRepository) -> None:
     job = repository.create(["100"], include_quoted=False, owner=USER)
 
-    repository.mark_succeeded(
-        job.id, archive_key="archives/x.zip", saved=2, files=FILES
-    )
+    repository.mark_succeeded(job.id, saved=2, files=FILES)
 
     done = repository.get(job.id)
     assert done is not None

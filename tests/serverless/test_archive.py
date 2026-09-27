@@ -1,50 +1,13 @@
-"""zip 打包與 S3 儲存的測試。"""
+"""個別檔案、zip 打包與 S3 儲存的測試。"""
 
 import zipfile
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from x_media_downloader.serverless.archive import ArchiveStore, build_archive
+from x_media_downloader.serverless.archive import ArchiveStore
 
 from .conftest import ARCHIVE_BUCKET, REGION
-
-
-def test_build_archive_keeps_relative_paths_and_removes_sources(
-    tmp_path: Path,
-) -> None:
-    source = tmp_path / "media"
-    (source / "alice").mkdir(parents=True)
-    (source / "bob").mkdir()
-    (source / "alice" / "1_1.jpg").write_bytes(b"photo")
-    (source / "bob" / "2_1.mp4").write_bytes(b"video")
-    destination = tmp_path / "media.zip"
-
-    count = build_archive(source, destination)
-
-    assert count == 2
-    with zipfile.ZipFile(destination) as archive:
-        assert sorted(archive.namelist()) == ["alice/1_1.jpg", "bob/2_1.mp4"]
-        assert archive.read("alice/1_1.jpg") == b"photo"
-        assert all(
-            info.compress_type == zipfile.ZIP_STORED
-            for info in archive.infolist()
-        )
-    assert not any(p.is_file() for p in source.rglob("*"))
-
-
-def test_upload_stores_zip_under_archive_prefix(
-    archives: ArchiveStore, s3_client: Any, tmp_path: Path
-) -> None:
-    path = tmp_path / "media.zip"
-    path.write_bytes(b"PK")
-
-    key = archives.upload(path, "abc")
-
-    assert key == "archives/abc.zip"
-    stored = s3_client.get_object(Bucket=ARCHIVE_BUCKET, Key=key)
-    assert stored["Body"].read() == b"PK"
-    assert stored["ContentType"] == "application/zip"
 
 
 def test_download_url_is_presigned_with_filename(
@@ -65,7 +28,7 @@ def test_download_url_is_presigned_with_filename(
     ]
 
 
-def test_upload_media_and_build_selection(
+def test_upload_media_then_build_and_upload_archive(
     archives: ArchiveStore, s3_client: Any, tmp_path: Path
 ) -> None:
     for key, content in [
@@ -81,8 +44,8 @@ def test_upload_media_and_build_selection(
     )
     assert head["ContentType"] == "video/mp4"
 
-    destination = tmp_path / "selected.zip"
-    count = archives.build_selection(
+    destination = tmp_path / "media.zip"
+    count = archives.build_archive(
         "job", ["bob/2_1.png", "alice/1_1.jpg"], destination
     )
 
@@ -95,7 +58,22 @@ def test_upload_media_and_build_selection(
             info.compress_type == zipfile.ZIP_STORED
             for info in archive.infolist()
         )
-    key = archives.upload_selection(destination, "job", "abc")
+    key = archives.upload_archive(destination, "job", "abc")
     assert key == "archives/job/abc.zip"
-    head = s3_client.head_object(Bucket=ARCHIVE_BUCKET, Key=key)
-    assert head["ContentType"] == "application/zip"
+    stored = s3_client.get_object(Bucket=ARCHIVE_BUCKET, Key=key)
+    assert stored["ContentType"] == "application/zip"
+    assert stored["Body"].read() == destination.read_bytes()
+
+
+def test_upload_media_falls_back_to_binary_content_type(
+    archives: ArchiveStore, s3_client: Any, tmp_path: Path
+) -> None:
+    path = tmp_path / "file"
+    path.write_bytes(b"data")
+
+    archives.upload_media(path, "job", "alice/1_1.unknownext")
+
+    head = s3_client.head_object(
+        Bucket=ARCHIVE_BUCKET, Key="media/job/alice/1_1.unknownext"
+    )
+    assert head["ContentType"] == "application/octet-stream"

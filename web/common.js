@@ -14,13 +14,6 @@ const EMAIL_PATTERN = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 /** 追蹤系統深色模式的媒體查詢；主題一律跟隨系統，不另做切換器。 */
 const darkScheme = window.matchMedia("(prefers-color-scheme: dark)");
 
-/** 顯示時間用的格式（24 小時制，到分鐘）。 */
-const timeFormat = new Intl.DateTimeFormat("zh-TW", {
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
-
 /** 顯示日期與時間用的格式（例如配額重置、排程寄送的時間）。 */
 const dateTimeFormat = new Intl.DateTimeFormat("zh-TW", {
   month: "numeric",

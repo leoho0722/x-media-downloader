@@ -4,9 +4,9 @@
 
 - ``POST /api/jobs``：建立下載工作，body 為
   ``{"urls": ["https://x.com/..."], "include_quoted": false}``。
-- ``GET /api/jobs/{job_id}``：查詢工作狀態；完成後附上 zip 下載連結。
-- ``POST /api/jobs/{job_id}/selections``：把 Gallery 勾選的檔案重新打包，
-  body 為 ``{"keys": ["alice/100_1.jpg"]}``。
+- ``GET /api/jobs/{job_id}``：查詢工作狀態；完成後附上檔案清單。
+- ``POST /api/jobs/{job_id}/selections``：把要下載的檔案打包成 zip（「全部
+  下載」時為所有檔案），body 為 ``{"keys": ["alice/100_1.jpg"]}``。
 - ``GET /api/jobs/{job_id}/selections/{selection_id}``：查詢打包狀態；
   完成後附上 zip 下載連結。
 - ``GET /api/quota``：查詢今天剩餘的下載工作數量。
@@ -127,7 +127,7 @@ class ApiDependencies:
     """管理後台需要的元件。"""
 
     archives: ArchiveStore
-    """zip 檔的儲存空間，用來簽發下載連結。"""
+    """檔案的儲存空間，用來簽發 zip 下載連結。"""
 
     launcher: WorkerLauncher
     """啟動 Worker 的元件。"""
@@ -264,7 +264,7 @@ def _create_job(
 def _get_job(
     event: Mapping[str, Any], dependencies: ApiDependencies, user: str
 ) -> Response:
-    """回應工作狀態；成功的工作會附上新簽發的 zip 下載連結。"""
+    """回應工作狀態；逾時的工作視為失敗。"""
     job = _owned_job(event, dependencies, user)
     logger.debug("查詢下載工作", job_id=job.id, status=job.status.value)
 
@@ -281,16 +281,6 @@ def _get_job(
         )
         payload["status"] = JobStatus.FAILED.value
         payload["error"] = "下載工作逾時"
-    elif job.status is JobStatus.SUCCEEDED and job.archive_key:
-        expires_in = dependencies.settings.download_url_expires
-        payload["download_url"] = dependencies.archives.download_url(
-            job.archive_key,
-            filename=f"x-media-{job.created_at:%Y%m%d-%H%M%S}.zip",
-            expires_in=expires_in,
-        )
-        payload["download_expires_at"] = (
-            now + timedelta(seconds=expires_in)
-        ).isoformat()
     return json_response(200, payload)
 
 
@@ -314,13 +304,14 @@ def _owned_job(
 def _create_selection(
     event: Mapping[str, Any], dependencies: ApiDependencies, user: str
 ) -> Response:
-    """把 Gallery 勾選的檔案交給 Worker 重新打包，回應 HTTP 202。
+    """把要下載的檔案交給 Worker 打包成 zip，回應 HTTP 202。
 
-    同一組檔案已經在打包或打包好時直接沿用，不會重複打包。
+    「全部下載」與「下載選取的檔案」都走這裡；同一組檔案已經在打包或打包
+    好時直接沿用，不會重複打包。
     """
     job = _owned_job(event, dependencies, user)
     if job.status is not JobStatus.SUCCEEDED:
-        raise ApiError(409, "下載工作還沒完成，無法打包選取的檔案")
+        raise ApiError(409, "下載工作還沒完成，無法打包檔案")
     keys = json_body(event).get("keys")
     if (
         not isinstance(keys, list)
@@ -406,16 +397,21 @@ def _selection_payload(
         expires_in = dependencies.settings.download_url_expires
         payload["download_url"] = dependencies.archives.download_url(
             selection.archive_key,
-            filename=(
-                f"x-media-{job.created_at:%Y%m%d-%H%M%S}"
-                f"-selected-{len(selection.keys)}.zip"
-            ),
+            filename=_archive_filename(job, selection),
             expires_in=expires_in,
         )
         payload["download_expires_at"] = (
             now + timedelta(seconds=expires_in)
         ).isoformat()
     return payload
+
+
+def _archive_filename(job: Job, selection: Selection) -> str:
+    """回傳 zip 的下載檔名；只選取部分檔案時註明檔案數。"""
+    name = f"x-media-{job.created_at:%Y%m%d-%H%M%S}"
+    if len(selection.keys) < len(job.files):
+        name += f"-selected-{len(selection.keys)}"
+    return f"{name}.zip"
 
 
 def _job_payload(job: Job) -> dict[str, Any]:
@@ -427,6 +423,7 @@ def _job_payload(job: Job) -> dict[str, Any]:
         "include_quoted": job.include_quoted,
         "created_at": job.created_at.isoformat(),
         "updated_at": job.updated_at.isoformat(),
+        "expires_at": job.expires_at.isoformat(),
         "saved": job.saved,
         "failures": [
             {"tweet_id": f.tweet_id, "reason": f.reason} for f in job.failures

@@ -265,26 +265,22 @@ def test_get_pending_job(dependencies: ApiDependencies) -> None:
     assert "download_url" not in body
 
 
-def test_get_succeeded_job_includes_fresh_download_url(
+def test_get_succeeded_job_has_no_zip_until_requested(
     dependencies: ApiDependencies,
 ) -> None:
     job = dependencies.repository.create(
         ["1"], include_quoted=False, owner=USER
     )
-    dependencies.repository.mark_succeeded(
-        job.id, archive_key=f"archives/{job.id}.zip", saved=2
-    )
+    dependencies.repository.mark_succeeded(job.id, saved=2)
 
     response = handle_request(_get(job.id), dependencies)
 
     body = _body(response)
     assert body["status"] == "succeeded"
     assert body["saved"] == 2
-    assert (
-        f"{ARCHIVE_BUCKET}.s3.{REGION}.amazonaws.com" in body["download_url"]
-    )
-    assert "x-media-20260927-120000.zip" in body["download_url"]
-    assert body["download_expires_at"] == "2026-09-27T13:00:00+00:00"
+    # zip 要等使用者按下下載才打包（見 selections API）。
+    assert "download_url" not in body
+    assert body["expires_at"] == "2026-09-28T12:00:00+00:00"
 
 
 def test_get_stale_job_is_reported_as_timed_out(
@@ -512,9 +508,7 @@ def _succeeded_job(dependencies: ApiDependencies) -> str:
     job = dependencies.repository.create(
         ["100", "200"], include_quoted=False, owner=USER
     )
-    dependencies.repository.mark_succeeded(
-        job.id, archive_key=f"archives/{job.id}.zip", saved=3, files=FILES
-    )
+    dependencies.repository.mark_succeeded(job.id, saved=3, files=FILES)
     return job.id
 
 
@@ -644,7 +638,7 @@ def test_create_selection_requires_finished_job(
     )
 
     assert response["statusCode"] == 409
-    assert _body(response)["message"] == "下載工作還沒完成，無法打包選取的檔案"
+    assert _body(response)["message"] == "下載工作還沒完成，無法打包檔案"
 
 
 def test_create_selection_on_other_users_job(
@@ -728,8 +722,38 @@ def test_get_selection(
         handle_request(_get_selection(job_id, selection_id), dependencies)
     )
     assert done["status"] == "succeeded"
+    assert (
+        f"{ARCHIVE_BUCKET}.s3.{REGION}.amazonaws.com" in done["download_url"]
+    )
+    assert f"/archives/{job_id}/{selection_id}.zip" in done["download_url"]
     assert "x-media-20260927-120000-selected-1.zip" in done["download_url"]
     assert done["download_expires_at"] == "2026-09-27T13:00:00+00:00"
+
+
+def test_download_all_files_uses_job_filename(
+    dependencies: ApiDependencies, launcher: FakeLauncher
+) -> None:
+    job_id = _succeeded_job(dependencies)
+    keys = [file.key for file in FILES]
+    created = _body(
+        handle_request(_select(job_id, {"keys": keys}), dependencies)
+    )
+    selection_id = created["selection_id"]
+    assert created["files"] == len(FILES)
+    assert launcher.selections == [(job_id, selection_id)]
+
+    dependencies.repository.mark_selection_running(job_id, selection_id)
+    dependencies.repository.finish_selection(
+        job_id,
+        selection_id,
+        archive_key=f"archives/{job_id}/{selection_id}.zip",
+    )
+    done = _body(
+        handle_request(_get_selection(job_id, selection_id), dependencies)
+    )
+    # 全部下載的 zip 不註明檔案數。
+    assert "x-media-20260927-120000.zip" in done["download_url"]
+    assert "selected" not in done["download_url"]
 
 
 def test_get_stale_selection_is_reported_as_timed_out(

@@ -112,7 +112,7 @@ def _zip_entries(s3_client: Any, key: str) -> dict[str, bytes]:
         return {name: archive.read(name) for name in archive.namelist()}
 
 
-async def test_process_job_uploads_zip_of_highest_quality_media(
+async def test_process_job_uploads_highest_quality_media_without_zip(
     settings: ServerlessSettings,
     repository: JobRepository,
     archives: ArchiveStore,
@@ -137,11 +137,6 @@ async def test_process_job_uploads_zip_of_highest_quality_media(
     assert done is not None
     assert done.status is JobStatus.SUCCEEDED
     assert done.saved == 2
-    assert done.archive_key == f"archives/{job.id}.zip"
-    assert _zip_entries(s3_client, done.archive_key) == {
-        "alice/100_1.jpg": b"photo",
-        "alice/100_2.mp4": b"video",
-    }
     assert api.calls.last.request.headers["Authorization"] == "Bearer token"
     # 暫存檔案在完成後都會被清除。
     assert [p async for p in anyio.Path(tmp_path).iterdir()] == []
@@ -172,6 +167,11 @@ async def test_process_job_uploads_zip_of_highest_quality_media(
         Bucket=ARCHIVE_BUCKET, Key=f"media/{job.id}/alice/100_2.mp4"
     )
     assert video["ContentType"] == "video/mp4"
+    # zip 要等使用者按下下載才打包。
+    listed = s3_client.list_objects_v2(
+        Bucket=ARCHIVE_BUCKET, Prefix="archives/"
+    )
+    assert listed["KeyCount"] == 0
 
 
 async def test_process_job_records_partial_failures(
@@ -364,7 +364,7 @@ def test_handler_reads_token_from_ssm(
     logs = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     messages = [log["message"] for log in logs]
     assert messages[0] == "開始處理下載工作"
-    assert "已上傳 zip 檔" in messages
+    assert "已上傳個別檔案" in messages
     assert messages[-1] == "下載工作完成"
     worker_logs = [log for log in logs if log["logger"] == "worker"]
     assert all(log["job_id"] == job.id for log in worker_logs)

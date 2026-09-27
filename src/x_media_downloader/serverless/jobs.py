@@ -21,10 +21,10 @@ class JobStatus(StrEnum):
     """Worker 處理中。"""
 
     SUCCEEDED = "succeeded"
-    """已完成，zip 檔可供下載。"""
+    """已完成，檔案可供打包下載。"""
 
     FAILED = "failed"
-    """失敗，沒有可下載的 zip 檔。"""
+    """失敗，沒有可下載的檔案。"""
 
     @property
     def is_finished(self) -> bool:
@@ -33,7 +33,8 @@ class JobStatus(StrEnum):
 
 
 MAX_SELECTIONS_PER_JOB = 20
-"""每個工作最多可以打包幾次選取的檔案，避免重複打包占用資源。"""
+"""每個工作最多可以打包幾組不同的檔案（全部下載也算一組），避免重複打包
+占用資源。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,7 +73,10 @@ class JobFile:
 
 @dataclass(frozen=True, slots=True)
 class Selection:
-    """使用者從 Gallery 勾選、由 Worker 重新打包的一組檔案。"""
+    """使用者在 Gallery 按下下載時，由 Worker 打包成 zip 的一組檔案。
+
+    「全部下載」是包含工作中所有檔案的選取。
+    """
 
     id: str
     """選取 ID；同一組檔案的 ID 相同（見 :func:`selection_id`）。"""
@@ -130,9 +134,6 @@ class Job:
     owner: str
     """建立工作的使用者（Cognito 的 ``sub``）；只有本人可以查詢。"""
 
-    archive_key: str | None = None
-    """zip 檔在 S3 的物件鍵；只有成功的工作才有值。"""
-
     saved: int = 0
     """成功下載的檔案數。"""
 
@@ -149,7 +150,7 @@ class Job:
     """成功下載的檔案；只有成功的工作才有值。"""
 
     selections: tuple[Selection, ...] = ()
-    """從 Gallery 勾選後打包的檔案組。"""
+    """使用者按下下載後打包的檔案組。"""
 
     def selection(self, selection_id: str) -> Selection | None:
         """回傳指定的選取；不存在時回傳 ``None``。"""
@@ -246,17 +247,15 @@ class JobRepository:
         self,
         job_id: str,
         *,
-        archive_key: str,
         saved: int,
         failures: Iterable[FetchFailure] = (),
         tweets_without_media: Iterable[str] = (),
         files: Iterable[JobFile] = (),
     ) -> None:
-        """把工作標記為成功，並記錄 zip 位置、下載結果與檔案清單。"""
+        """把工作標記為成功，並記錄下載結果與檔案清單。"""
         self._finish(
             job_id,
             JobStatus.SUCCEEDED,
-            archive_key=archive_key,
             saved=saved,
             failures=failures,
             tweets_without_media=tweets_without_media,
@@ -285,7 +284,6 @@ class JobRepository:
         job_id: str,
         status: JobStatus,
         *,
-        archive_key: str | None = None,
         saved: int = 0,
         error: str | None = None,
         failures: Iterable[FetchFailure],
@@ -297,8 +295,7 @@ class JobRepository:
             Key={"job_id": job_id},
             UpdateExpression=(
                 "SET #status = :status, updated_at = :now, "
-                "archive_key = :archive_key, saved = :saved, "
-                "failures = :failures, "
+                "saved = :saved, failures = :failures, "
                 "tweets_without_media = :tweets_without_media, "
                 "#error = :error, files = :files"
             ),
@@ -306,7 +303,6 @@ class JobRepository:
             ExpressionAttributeValues={
                 ":status": status.value,
                 ":now": self._clock().isoformat(),
-                ":archive_key": archive_key,
                 ":saved": saved,
                 ":failures": [
                     {"tweet_id": f.tweet_id, "reason": f.reason}
@@ -487,7 +483,6 @@ def _to_item(job: Job) -> dict[str, Any]:
         "updated_at": job.updated_at.isoformat(),
         "expires_at": int(job.expires_at.timestamp()),
         "owner": job.owner,
-        "archive_key": job.archive_key,
         "saved": job.saved,
         "failures": [
             {"tweet_id": f.tweet_id, "reason": f.reason} for f in job.failures
@@ -511,7 +506,6 @@ def _from_item(item: Mapping[str, Any]) -> Job:
         updated_at=datetime.fromisoformat(item["updated_at"]),
         expires_at=datetime.fromtimestamp(int(item["expires_at"]), tz=UTC),
         owner=item.get("owner", ""),
-        archive_key=item.get("archive_key"),
         saved=int(item.get("saved", 0)),
         failures=tuple(
             FetchFailure(tweet_id=f["tweet_id"], reason=f["reason"])

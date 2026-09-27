@@ -23,7 +23,7 @@ class ServerlessSettings(Settings):
     """存放下載工作狀態的 DynamoDB 資料表名稱（``XMD_JOBS_TABLE``）。"""
 
     archive_bucket: str
-    """存放 zip 檔的 S3 bucket 名稱（``XMD_ARCHIVE_BUCKET``）。"""
+    """存放個別檔案與 zip 檔的 S3 bucket 名稱（``XMD_ARCHIVE_BUCKET``）。"""
 
     usage_table: str
     """記錄每人每日用量的 DynamoDB 資料表名稱（``XMD_USAGE_TABLE``）。"""

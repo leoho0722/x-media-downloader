@@ -1,10 +1,10 @@
-"""Worker Lambda：下載工作的媒體、打包 zip 並上傳 S3。
+"""Worker Lambda：下載工作的媒體並上傳 S3，使用者按下下載時再打包 zip。
 
 由 API Lambda 以非同步呼叫啟動：
 
-- ``{"job_id": "..."}``：下載工作的媒體，上傳個別檔案與全部檔案的 zip。
-- ``{"job_id": "...", "selection_id": "..."}``：把使用者在 Gallery 勾選的
-  檔案重新打包成 zip。
+- ``{"job_id": "..."}``：下載工作的媒體，把個別檔案上傳到 S3。
+- ``{"job_id": "...", "selection_id": "..."}``：使用者在 Gallery 按下「全部
+  下載」或「下載選取的檔案」後，把這些檔案打包成 zip。
 """
 
 import asyncio
@@ -21,7 +21,7 @@ from x_media_downloader.errors import ConfigurationError, ProviderError
 from x_media_downloader.logger import get_logger, log_context
 from x_media_downloader.models import FetchFailure
 from x_media_downloader.serverless import aws
-from x_media_downloader.serverless.archive import ArchiveStore, build_archive
+from x_media_downloader.serverless.archive import ArchiveStore
 from x_media_downloader.serverless.config import ServerlessSettings
 from x_media_downloader.serverless.jobs import JobFile, JobRepository
 from x_media_downloader.service import DownloadReport, run_download
@@ -36,8 +36,8 @@ NO_MEDIA_ERROR = "沒有成功下載任何媒體"
 UNEXPECTED_ERROR = "發生未預期的錯誤"
 """未預期的例外發生時，回報給使用者的錯誤訊息。"""
 
-SELECTION_ERROR = "無法打包選取的檔案"
-"""重新打包選取的檔案失敗時，回報給使用者的錯誤訊息。"""
+SELECTION_ERROR = "無法打包檔案"
+"""打包 zip 失敗時，回報給使用者的錯誤訊息。"""
 
 
 def handler(event: Mapping[str, Any], context: object) -> None:
@@ -82,9 +82,9 @@ async def process_job(
         job_id: 工作 ID。
         settings: Lambda 設定。
         repository: 下載工作的儲存庫。
-        archives: zip 檔的儲存空間。
+        archives: 個別檔案的儲存空間。
         bearer_token: 取得 X API Bearer Token 的函式。
-        work_dir: 暫存下載檔案與 zip 的目錄。
+        work_dir: 暫存下載檔案的目錄。
     """
     with log_context(job_id=job_id):
         await _process_job(
@@ -142,16 +142,13 @@ async def _process_job(
                 )
                 return
 
-            # 個別檔案供 Gallery 勾選後重新打包；打包 zip 時會刪除本機檔案，
-            # 因此先上傳。
+            # 這時不打包 zip：使用者按下下載後，才把選擇的檔案打包。
             files = await _upload_files(report, archives, job_id)
-            logger.info("已上傳個別檔案", files=len(files))
-            archive_path = Path(temp) / "media.zip"
-            count = build_archive(media_dir, archive_path)
-            size = (await anyio.Path(archive_path).stat()).st_size
-            logger.info("已打包 zip 檔", files=count, bytes=size)
-            key = archives.upload(archive_path, job_id)
-            logger.info("已上傳 zip 檔", key=key)
+            logger.info(
+                "已上傳個別檔案",
+                files=len(files),
+                bytes=sum(file.size for file in files),
+            )
     except (ConfigurationError, ProviderError) as exc:
         logger.error("下載工作失敗", error=str(exc))
         repository.mark_failed(job_id, str(exc))
@@ -164,7 +161,6 @@ async def _process_job(
     logger.info("下載工作完成", saved=saved, failures=len(failures))
     repository.mark_succeeded(
         job_id,
-        archive_key=key,
         saved=saved,
         failures=failures,
         tweets_without_media=report.tweets_without_media,
@@ -204,7 +200,7 @@ def process_selection(
     archives: ArchiveStore,
     work_dir: Path,
 ) -> None:
-    """把使用者在 Gallery 勾選的檔案重新打包成 zip。
+    """把使用者要下載的檔案（全部或選取的）打包成 zip 並上傳 S3。
 
     同一組選取只會被處理一次：狀態不是等待中（例如重複呼叫）時直接略過。
 
@@ -212,7 +208,7 @@ def process_selection(
         job_id: 工作 ID。
         selection_id: 選取 ID。
         repository: 下載工作的儲存庫。
-        archives: zip 檔與個別檔案的儲存空間。
+        archives: 個別檔案與 zip 檔的儲存空間。
         work_dir: 暫存 zip 的目錄。
     """
     with log_context(job_id=job_id, selection_id=selection_id):
@@ -223,19 +219,20 @@ def process_selection(
         ):
             logger.warning("略過不存在或已處理的選取")
             return
-        logger.info("開始打包選取的檔案", files=len(selection.keys))
+        logger.info("開始打包 zip 檔", files=len(selection.keys))
         try:
             with tempfile.TemporaryDirectory(dir=work_dir) as temp:
-                path = Path(temp) / "selected.zip"
-                count = archives.build_selection(job_id, selection.keys, path)
-                key = archives.upload_selection(path, job_id, selection_id)
+                path = Path(temp) / "media.zip"
+                count = archives.build_archive(job_id, selection.keys, path)
+                size = path.stat().st_size
+                key = archives.upload_archive(path, job_id, selection_id)
         except Exception:
-            logger.exception("打包選取的檔案失敗")
+            logger.exception("打包 zip 檔失敗")
             repository.finish_selection(
                 job_id, selection_id, error=SELECTION_ERROR
             )
             raise
-        logger.info("已打包選取的檔案", files=count, key=key)
+        logger.info("已打包 zip 檔", files=count, bytes=size, key=key)
         repository.finish_selection(job_id, selection_id, archive_key=key)
 
 

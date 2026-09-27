@@ -1,10 +1,10 @@
-"""把下載的媒體打包成 zip，並透過 S3 提供下載。
+"""把下載的媒體存到 S3，並在使用者按下下載時打包成 zip。
 
 S3 上的物件：
 
-- ``archives/<工作 ID>.zip``：工作的所有檔案（「全部下載」）。
-- ``archives/<工作 ID>/<選取 ID>.zip``：從 Gallery 勾選後重新打包的檔案。
-- ``media/<工作 ID>/<儲存鍵>``：個別檔案，重新打包時使用。
+- ``media/<工作 ID>/<儲存鍵>``：Worker 下載完成後上傳的個別檔案。
+- ``archives/<工作 ID>/<選取 ID>.zip``：使用者在 Gallery 按下「全部下載」
+  或「下載選取的檔案」後，由 Worker 打包的 zip。
 
 兩個前綴都由 lifecycle 規則依保留天數自動刪除。
 """
@@ -29,32 +29,8 @@ DEFAULT_CONTENT_TYPE = "application/octet-stream"
 """無法從副檔名判斷時使用的 MIME 類型。"""
 
 
-def build_archive(source: Path, destination: Path) -> int:
-    """把 ``source`` 下的所有檔案依相對路徑打包成 zip。
-
-    媒體檔本身已經壓縮過，因此以不壓縮（``ZIP_STORED``）方式存放；每個
-    檔案加入 zip 後隨即刪除，讓 Lambda 的 ``/tmp`` 空間只需約一份資料量。
-
-    Returns:
-        打包的檔案數量。
-    """
-    files = sorted(p for p in source.rglob("*") if p.is_file())
-    with zipfile.ZipFile(
-        destination, "w", compression=zipfile.ZIP_STORED, allowZip64=True
-    ) as archive:
-        for path in files:
-            archive.write(path, path.relative_to(source).as_posix())
-            path.unlink()
-    return len(files)
-
-
-def archive_key(job_id: str) -> str:
-    """回傳工作的 zip 檔在 S3 的物件鍵。"""
-    return f"{ARCHIVE_PREFIX}{job_id}.zip"
-
-
-def selection_archive_key(job_id: str, selection_id: str) -> str:
-    """回傳選取打包的 zip 檔在 S3 的物件鍵。"""
+def archive_key(job_id: str, selection_id: str) -> str:
+    """回傳一組檔案打包成的 zip 在 S3 的物件鍵。"""
     return f"{ARCHIVE_PREFIX}{job_id}/{selection_id}.zip"
 
 
@@ -64,29 +40,17 @@ def media_object_key(job_id: str, key: str) -> str:
 
 
 class ArchiveStore:
-    """把 zip 檔上傳到 S3，並簽發限時下載連結。"""
+    """把個別檔案存到 S3、打包成 zip，並簽發限時下載連結。"""
 
     def __init__(self, s3_client: Any, bucket: str) -> None:
-        """建立 zip 儲存空間。
+        """建立檔案儲存空間。
 
         Args:
             s3_client: boto3 的 S3 client。
-            bucket: 存放 zip 檔的 bucket 名稱。
+            bucket: 存放個別檔案與 zip 檔的 bucket 名稱。
         """
         self._s3 = s3_client
         self._bucket = bucket
-
-    def upload(self, path: Path, job_id: str) -> str:
-        """上傳工作的 zip 檔（大檔案自動分段上傳），回傳物件鍵。"""
-        return self._upload_zip(path, archive_key(job_id))
-
-    def upload_selection(
-        self, path: Path, job_id: str, selection_id: str
-    ) -> str:
-        """上傳選取打包的 zip 檔，回傳物件鍵。"""
-        return self._upload_zip(
-            path, selection_archive_key(job_id, selection_id)
-        )
 
     def upload_media(self, path: Path, job_id: str, key: str) -> str:
         """上傳個別檔案，回傳物件鍵。"""
@@ -100,12 +64,13 @@ class ArchiveStore:
         )
         return object_key
 
-    def build_selection(
+    def build_archive(
         self, job_id: str, keys: Sequence[str], destination: Path
     ) -> int:
-        """從 S3 串流讀取選取的檔案，依儲存鍵打包成 zip。
+        """從 S3 串流讀取指定的檔案，依儲存鍵打包成 zip。
 
-        檔案不先下載到本機，``/tmp`` 只需要容納 zip 本身。
+        媒體檔本身已經壓縮過，因此以不壓縮（``ZIP_STORED``）方式存放；檔案
+        不先下載到本機，``/tmp`` 只需要容納 zip 本身。
 
         Returns:
             打包的檔案數量。
@@ -125,8 +90,11 @@ class ArchiveStore:
                     body.close()
         return len(keys)
 
-    def _upload_zip(self, path: Path, key: str) -> str:
-        """上傳 zip 檔，回傳物件鍵。"""
+    def upload_archive(
+        self, path: Path, job_id: str, selection_id: str
+    ) -> str:
+        """上傳打包好的 zip 檔（大檔案自動分段上傳），回傳物件鍵。"""
+        key = archive_key(job_id, selection_id)
         self._s3.upload_file(
             str(path),
             self._bucket,

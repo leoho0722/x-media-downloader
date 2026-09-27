@@ -34,7 +34,7 @@ const POLL_TIMEOUT_MS = 17 * 60 * 1000;
 /** 超過這個毫秒數才顯示進度條，避免很快完成時閃現（LeoKit Progress 規範）。 */
 const PROGRESS_DELAY_MS = 1000;
 
-/** 選取的檔案打包時，輪詢間隔（毫秒）。 */
+/** 打包 zip 時的輪詢間隔（毫秒）。 */
 const SELECTION_POLL_MS = 2000;
 
 /** 各種媒體的名稱。 */
@@ -88,7 +88,8 @@ const ui = {
    * Gallery 的狀態；下載工作成功後才有值。
    * @type {null | {job: any, selected: Set<string>, count: HTMLElement,
    *   actions: HTMLElement, banner: HTMLElement, tiles: Map<string, HTMLElement>,
-   *   downloadSelected: HTMLButtonElement}}
+   *   downloadAll: HTMLButtonElement, downloadSelected: HTMLButtonElement,
+   *   packing: boolean}}
    */
   gallery: null,
   /** 下載頁的內容；第一次顯示時建立，之後切換畫面也保留輸入與進度。 */
@@ -201,7 +202,7 @@ function startJobView() {
   ui.jobResult.replaceChildren();
   ui.progressTimer = window.setTimeout(() => {
     ui.jobProgress.replaceChildren(
-      LK.Progress({ ariaLabel: "正在下載並打包媒體" }),
+      LK.Progress({ ariaLabel: "正在下載媒體" }),
     );
   }, PROGRESS_DELAY_MS);
 }
@@ -225,7 +226,7 @@ function statusText(job) {
     case "pending":
       return `已建立 ${count} 則推文的下載工作，等待開始處理。`;
     case "running":
-      return `正在下載 ${count} 則推文的媒體並打包成 zip 檔。`;
+      return `正在下載 ${count} 則推文的媒體。`;
     case "succeeded":
       return `已下載 ${job.saved} 個檔案。勾選要下載的檔案，或全部下載成 zip 檔。`;
     default:
@@ -366,27 +367,17 @@ function selectAllGallery(all) {
  * 有選取時改由「下載選取的檔案」擔任，畫面上只有一個主要按鈕。
  */
 function renderGallerySelection() {
-  const { job, selected, count, actions, tiles, downloadSelected } =
+  const { job, selected, count, actions, tiles, downloadAll, downloadSelected } =
     ui.gallery;
   for (const [key, tile] of tiles) {
     tile.setAttribute("aria-pressed", String(selected.has(key)));
   }
-  const total = job.files.length;
-  count.textContent = `已選取 ${selected.size} / ${total} 個檔案`;
-  const downloadAll = LK.h(
-    "a",
-    {
-      id: "download-link",
-      class: cxClass(
-        "lk-btn label",
-        selected.size ? "lk-btn--secondary" : "lk-btn--primary",
-      ),
-      href: job.download_url,
-    },
-    ["全部下載（zip）"],
-  );
+  count.textContent = `已選取 ${selected.size} / ${job.files.length} 個檔案`;
+  downloadAll.classList.toggle("lk-btn--primary", !selected.size);
+  downloadAll.classList.toggle("lk-btn--secondary", selected.size > 0);
   const buttons = [downloadAll];
-  if (selected.size) {
+  // 打包中的按鈕保留在畫面上，即使使用者取消了全部的選取。
+  if (selected.size || isButtonBusy(downloadSelected)) {
     if (!isButtonBusy(downloadSelected)) {
       downloadSelected.replaceChildren(`下載選取的 ${selected.size} 個`);
     }
@@ -395,24 +386,33 @@ function renderGallerySelection() {
   actions.replaceChildren(LK.h("span", { class: "lk-spacer" }), ...buttons);
 }
 
-/** 打包選取的檔案並開始下載；全選時直接下載全部檔案的 zip。 */
-async function downloadGallerySelection() {
+/**
+ * 請後端把檔案打包成 zip，完成後開始下載。zip 只在使用者按下時才打包；
+ * 同一組檔案打包過就直接沿用。
+ * @param {"all" | "selected"} scope 下載全部或選取的檔案。
+ */
+async function downloadGalleryFiles(scope) {
   const gallery = ui.gallery;
-  const { job, selected, banner, downloadSelected: button } = gallery;
-  if (isButtonBusy(button) || !selected.size) {
+  const { job, selected, banner } = gallery;
+  const all = scope === "all";
+  const button = all ? gallery.downloadAll : gallery.downloadSelected;
+  const other = all ? gallery.downloadSelected : gallery.downloadAll;
+  if (gallery.packing || (!all && !selected.size)) {
     return;
   }
   const keys = job.files
     .map((file) => file.key)
-    .filter((key) => selected.has(key));
+    .filter((key) => all || selected.has(key));
+  const what =
+    keys.length === job.files.length
+      ? `全部 ${keys.length} 個檔案`
+      : `選取的 ${keys.length} 個檔案`;
+  const label = button.textContent;
+  gallery.packing = true;
   showBanner(banner, null);
-  if (keys.length === job.files.length) {
-    window.location.assign(job.download_url);
-    return;
-  }
-  const label = `下載選取的 ${keys.length} 個`;
   setButtonBusy(button, true, label);
-  shell.announcer.textContent = `正在打包選取的 ${keys.length} 個檔案。`;
+  other.disabled = true;
+  shell.announcer.textContent = `正在打包${what}。`;
   try {
     const base = `${JOBS_API}/${job.job_id}/selections`;
     let selection = await callApi("POST", base, { keys });
@@ -446,16 +446,16 @@ async function downloadGallerySelection() {
       );
       showBanner(banner, {
         tone: "success",
-        message: `已開始下載選取的 ${keys.length} 個檔案（zip）。沒有開始的話，請按「重新下載」。`,
+        message: `已開始下載${what}（zip）。沒有開始的話，請按「重新下載」。`,
         actions: [again],
       });
-      shell.announcer.textContent = `已開始下載選取的 ${keys.length} 個檔案。`;
+      shell.announcer.textContent = `已開始下載${what}。`;
     } else {
       showBanner(banner, {
         tone: "danger",
         message: sentence(
           selection.error ??
-            (Date.now() >= deadline ? "打包逾時" : "無法打包選取的檔案"),
+            (Date.now() >= deadline ? "打包逾時" : "無法打包檔案"),
         ),
       });
     }
@@ -468,6 +468,8 @@ async function downloadGallerySelection() {
       error instanceof ApiError && error.status === 429 ? "warning" : "danger";
     showBanner(banner, { tone, message: describeError(error) });
   } finally {
+    gallery.packing = false;
+    other.disabled = false;
     setButtonBusy(button, false, label);
     if (ui.gallery === gallery) {
       renderGallerySelection();
@@ -488,18 +490,22 @@ function successView(job, issues) {
       LK.Banner({
         tone: "warning",
         icon: "alert",
-        message: `有 ${issues.length} 則推文沒有完整下載，原因列在下方；其餘媒體已打包。`,
+        message: `有 ${issues.length} 則推文沒有完整下載，原因列在下方；其餘媒體已下載。`,
       }),
     );
   }
-  const url = job.download_url;
   const files = Array.isArray(job.files) ? job.files : [];
-  if (typeof url !== "string" || !url.startsWith("https://")) {
+  if (!files.length) {
     return nodes;
   }
+  const downloadAll = LK.Button({
+    label: "全部下載（zip）",
+    onClick: () => downloadGalleryFiles("all"),
+  });
+  downloadAll.id = "download-all";
   const downloadSelected = LK.Button({
     label: "下載選取的檔案",
-    onClick: downloadGallerySelection,
+    onClick: () => downloadGalleryFiles("selected"),
   });
   downloadSelected.id = "download-selected";
   ui.gallery = {
@@ -509,9 +515,10 @@ function successView(job, issues) {
     actions: LK.h("div", { class: "lk-card__foot gallery-actions" }),
     banner: LK.h("div", { id: "gallery-banner", class: "form-banner" }),
     tiles: new Map(),
+    downloadAll,
     downloadSelected,
+    packing: false,
   };
-  const expires = new Date(job.download_expires_at);
   const toolbar = LK.h("div", { class: "gallery-toolbar" }, [
     ui.gallery.count,
     LK.h("span", { class: "lk-spacer" }),
@@ -528,25 +535,26 @@ function successView(job, issues) {
       onClick: () => selectAllGallery(false),
     }),
   ]);
-  if (files.length) {
-    nodes.push(
-      toolbar,
-      LK.h(
-        "ul",
-        { id: "gallery", class: "gallery", "aria-label": "下載的媒體" },
-        files.map(galleryItem),
-      ),
-    );
-  }
-  if (!Number.isNaN(expires.getTime())) {
-    nodes.push(
-      LK.h("p", {
-        class: "gallery-note footnote",
-        text: `下載連結 ${timeFormat.format(expires)} 前有效；勾選的檔案會重新打包成一個 zip 檔。`,
-      }),
-    );
-  }
-  nodes.push(ui.gallery.banner, ui.gallery.actions);
+  nodes.push(
+    toolbar,
+    LK.h(
+      "ul",
+      { id: "gallery", class: "gallery", "aria-label": "下載的媒體" },
+      files.map(galleryItem),
+    ),
+  );
+  const expires = new Date(job.expires_at);
+  const retention = Number.isNaN(expires.getTime())
+    ? ""
+    : `檔案保留到 ${dateTimeFormat.format(expires)}；`;
+  nodes.push(
+    LK.h("p", {
+      class: "gallery-note footnote",
+      text: `${retention}按下下載後才會打包成 zip 檔，檔案較多時需要等候一下。`,
+    }),
+    ui.gallery.banner,
+    ui.gallery.actions,
+  );
   renderGallerySelection();
   return nodes;
 }
@@ -593,7 +601,7 @@ function renderJob(job) {
   setSubmitPrimary(job.status !== "succeeded");
   shell.announcer.textContent =
     job.status === "succeeded"
-      ? `下載工作已完成，已打包 ${job.saved} 個檔案。`
+      ? `下載工作已完成，已下載 ${job.saved} 個檔案。`
       : "下載工作失敗。";
 }
 
@@ -843,7 +851,7 @@ function buildDownloadView() {
     [
       LK.h("p", {
         class: "page-intro callout",
-        text: "照片以原始尺寸下載，影片選擇最高位元率的版本，完成後打包成一個 zip 檔。",
+        text: "照片以原始尺寸下載，影片選擇最高位元率的版本；完成後可以挑選檔案，打包成 zip 檔下載。",
       }),
       passkeyTip(),
       LK.Card({ children: [form] }),
@@ -851,7 +859,7 @@ function buildDownloadView() {
       LK.h("div", { class: "page-note" }, [
         LK.h("p", {
           class: "footnote",
-          text: "zip 檔保留 1 天，下載連結 1 小時內有效；逾期請重新下載。",
+          text: "下載的檔案保留 1 天，zip 下載連結 1 小時內有效；逾期請重新下載。",
         }),
         addPasskey,
       ]),
