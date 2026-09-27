@@ -23,15 +23,24 @@ app_stack="${STACK_NAME:-x-media-downloader}"
 repository="${GITHUB_REPOSITORY:-leoho0722/x-media-downloader}"
 environment="${GITHUB_ENVIRONMENT:-production}"
 
-# 一個帳號只能有一個 GitHub OIDC provider；已經有時沿用。
-providers="$(aws iam list-open-id-connect-providers \
-  --query "length(OpenIDConnectProviderList[?ends_with(Arn, '/token.actions.githubusercontent.com')])" \
-  --output text)"
-if [[ "${providers}" == "0" ]]; then
-  create_provider=true
-else
-  create_provider=false
-  echo "沿用帳號中已有的 GitHub OIDC provider。"
+# 重新執行時沿用第一次的選擇：provider 若是由這個 stack 建立的，改成
+# false 會讓 CloudFormation 把它刪除。
+create_provider="$(aws cloudformation describe-stacks \
+  --region "${region}" \
+  --stack-name "${bootstrap_stack}" \
+  --query "Stacks[0].Parameters[?ParameterKey=='CreateOidcProvider'].ParameterValue" \
+  --output text 2>/dev/null || true)"
+if [[ "${create_provider}" != "true" && "${create_provider}" != "false" ]]; then
+  # 第一次建立：一個帳號只能有一個 GitHub OIDC provider，已經有時沿用。
+  providers="$(aws iam list-open-id-connect-providers \
+    --query "length(OpenIDConnectProviderList[?ends_with(Arn, '/token.actions.githubusercontent.com')])" \
+    --output text)"
+  if [[ "${providers}" == "0" ]]; then
+    create_provider=true
+  else
+    create_provider=false
+    echo "沿用帳號中已有的 GitHub OIDC provider。"
+  fi
 fi
 
 aws cloudformation deploy \

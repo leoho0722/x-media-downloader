@@ -158,6 +158,8 @@ flowchart LR
 
 ### 部署
 
+> 完整的手把手步驟（事前準備、GitHub Actions 設定、第一位管理員、日常維運、疑難排解與移除）見 **[docs/DEPLOY.md](docs/DEPLOY.md)**；以下為摘要。
+
 合併到 `main` 後會由 GitHub Actions 自動部署（見下方的「自動部署（GitHub Actions CD）」）；以下是在本機手動部署的步驟，第一次設定 Bearer Token 與管理員時也會用到。
 
 前置作業：已設定 AWS 認證（`aws configure` 或 SSO），並安裝 AWS CLI 與 SAM CLI（Dev Container 已內建）。

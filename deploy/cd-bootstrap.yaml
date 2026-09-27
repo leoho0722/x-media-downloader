@@ -37,9 +37,12 @@ Conditions:
 
 Resources:
   # GitHub Actions 以 OIDC token 換取暫時的 AWS 憑證，不需要長期金鑰。
+  # 帳號中的其他服務也可能使用它，因此刪除這個 stack 時保留。
   GitHubOidcProvider:
     Type: AWS::IAM::OIDCProvider
     Condition: CreateProvider
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       Url: https://token.actions.githubusercontent.com
       ClientIdList:
