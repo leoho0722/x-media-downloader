@@ -144,7 +144,7 @@ flowchart LR
 | 部署 | AWS SAM（`template.yaml`），以 Makefile + uv 依 `uv.lock` 建置 |
 | Lambda | Python 3.14、arm64（Graviton） |
 | 登入 | Cognito User Pool（Essentials 方案）邀請制：只有管理員能建立帳號；以密碼或 passkey 登入，最長維持 30 天 |
-| 邀請 | `admins` 群組的使用者可以在網頁邀請；一次最多 10 位；寄信額度用完時排到隔天自動寄送 |
+| 邀請 | `admins` 群組的使用者可以在網頁的「邀請使用者」分頁邀請；一次最多 10 位；寄信額度用完時排到隔天自動寄送 |
 | 用量限制 | 每人每日 20 個下載工作（`Asia/Taipei` 零點重置，超過回應 `429`）；整個 API 另有每秒 5 次、瞬間 10 次的流量上限 |
 | 單次上限 | 每個工作最多 20 則推文 |
 | 保留期限 | zip 檔與工作紀錄保留 1 天；下載連結有效 1 小時（每次查詢會重新簽發） |
@@ -180,7 +180,7 @@ flowchart LR
    scripts/add-admin.sh you@example.com     # 加入 admins 群組
    ```
 
-   重新登入 Web 介面後，頁面下方會出現「邀請使用者」。
+   重新登入 Web 介面後，頁面上方會出現「下載」與「邀請使用者」兩個分頁。
 
 4. 之後在 Web 介面邀請使用者即可：邀請信會附上臨時密碼與登入網址。使用者首次登入時設定新密碼，之後可以按「新增 passkey」，改用 Face ID、Touch ID 等方式登入。臨時密碼 7 天內有效，過期時在邀請清單按「重新寄送」。
 
@@ -207,7 +207,7 @@ flowchart LR
 `web/` 以 [LeoKit](https://github.com/leoho0722/LeoKit) 的 Web 實作組成，沒有打包工具，也沒有其他前端相依：
 
 - `web/vendor/leokit/`：LeoKit **v0.1.0**（目前最新版）的建置產物：`tokens.css`（語意 token）、`leokit.css`（`.lk-*` 元件樣式）、`leokit.iife.js`（`window.LeoKit` 元件工廠）。
-- 畫面全部由 LeoKit 元件組成：`AppBar`、`Card`、`EmptyState`、`Tip`、`TextField`、`Checkbox`、`Button`、`Spinner`、`Badge`、`Progress`、`Banner`、`List`／`ListRow`。
+- 畫面全部由 LeoKit 元件組成：`AppBar`、`Tabs`、`Card`、`EmptyState`、`Tip`、`TextField`、`Checkbox`、`Button`、`Spinner`、`Badge`、`Progress`、`Banner`、`List`／`ListRow`。
 - 主題跟隨系統的淺色／深色設定；深色主題的卡片改用 flat（LeoKit Card 規範）。
 - 依 LeoKit 規範處理：欄位錯誤態（紅框加圖示加文字，焦點移到錯誤欄位）、狀態以圖示加文字的 `Badge` 表達、超過 1 秒才顯示進度條、畫面上只保留一個主要按鈕。
 
@@ -216,7 +216,10 @@ flowchart LR
 - 以 Authorization Code + PKCE（S256）導向 Cognito managed login（正體中文介面），`state` 與 code verifier 暫存在 `sessionStorage`，導回後立即從網址清除授權碼。
 - token 存在 `localStorage`：ID token 每小時到期，到期前以 refresh token 自動換新；refresh token 30 天後失效，需要重新登入。API 回 `401` 時會先換新 token 重試一次。
 - 登出時撤銷 refresh token、清除本機 token，並導向 Cognito 登出頁清除登入頁的 session。
-- 管理員（ID token 的 `cognito:groups` 含 `admins`）會多出「邀請使用者」卡片：輸入電子郵件寄出邀請、查看今天剩餘的寄信額度，以及最近的邀請與狀態（已寄出、排程中、已有帳號、失敗），已寄出或失敗的邀請可以「重新寄送」。是否為管理員由 API 依驗證過的 token 判斷，前端只用來決定是否顯示。
+- 管理員（ID token 的 `cognito:groups` 含 `admins`）的頁面上方有「下載」與「邀請使用者」兩個分頁（LeoKit `Tabs`），下載分頁與一般使用者看到的主頁相同；一般使用者沒有分頁。
+  - 邀請分頁：輸入電子郵件寄出邀請、查看今天剩餘的寄信額度，以及最近的邀請與狀態（已寄出、排程中、已有帳號、失敗），已寄出或失敗的邀請可以「重新寄送」。
+  - 打開邀請分頁時才查詢邀請資料，每次打開都會重新整理；目前的分頁記在網址（`#invitations`），重新整理後停在同一個分頁。
+  - 是否為管理員由 API 依驗證過的 token 判斷，前端只用來決定是否顯示。
 - 因為 token 存在 `localStorage`，頁面以 Content-Security-Policy 限制只能載入本站的程式與樣式，並只允許連線到本站與 Cognito。
 
 `web/config.json` 由部署腳本產生、不進版控，格式見 `web/config.example.json`。

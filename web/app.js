@@ -21,6 +21,12 @@ const EMAIL_PATTERN = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 /** 登入、登出後導回的網址；需與 Cognito app client 的 callback URL 一致。 */
 const REDIRECT_URI = `${window.location.origin}/`;
 
+/** 管理員的分頁；`hash` 是網址上對應的片段，重新整理後停在同一個分頁。 */
+const TABS = [
+  { value: "download", label: "下載", hash: "" },
+  { value: "invitations", label: "邀請使用者", hash: "#invitations" },
+];
+
 /** 在 localStorage 記錄「不再顯示 passkey 提示」時使用的鍵。 */
 const PASSKEY_TIP_STORAGE_KEY = "xmd.passkeyTipDismissed";
 
@@ -300,12 +306,8 @@ const ui = {
     placeholder: "例：friend@example.com",
     help: `每行一個電子郵件，一次最多 ${MAX_INVITES} 位。`,
   }),
-  /** 寄出邀請的按鈕；畫面上的主要按鈕是「開始下載」，這裡用次要樣式。 */
-  inviteSubmit: LK.Button({
-    label: "寄出邀請",
-    type: "submit",
-    variant: "secondary",
-  }),
+  /** 寄出邀請的按鈕；邀請分頁中唯一的主要按鈕。 */
+  inviteSubmit: LK.Button({ label: "寄出邀請", type: "submit" }),
   /** 邀請結果提示（Banner）的位置。 */
   inviteBanner: LK.h("div", { class: "form-banner" }),
   /** 今天剩餘寄信額度的說明。 */
@@ -332,6 +334,8 @@ const ui = {
     role: "status",
     "aria-live": "polite",
   }),
+  /** 各分頁的內容區，依分頁的 `value` 對應；一般使用者沒有分頁。 */
+  panels: {},
   /** 所有卡片，用來依主題切換陰影。 */
   cards: [],
   /** 延遲顯示進度條的計時器。 */
@@ -987,14 +991,14 @@ async function handleInviteSubmit(event) {
 }
 
 /**
- * 建立管理員的「邀請使用者」卡片。
+ * 建立管理員「邀請使用者」分頁中的卡片。
  * @returns {HTMLElement}
  */
 function invitationCard() {
   ui.inviteSubmit.id = "invite-submit";
   const form = LK.h("form", { id: "invite-form", class: "lk-stack", novalidate: true }, [
     ...sectionHeading(
-      "邀請使用者",
+      "新增邀請",
       "邀請信會附上臨時密碼與登入網址；今天的寄信額度用完時，其餘的會排到隔天自動寄出。",
     ),
     ui.inviteEmails.element,
@@ -1009,6 +1013,47 @@ function invitationCard() {
   const card = LK.Card({ class: "lk-stack", children: [form, ui.invitationList] });
   card.id = "invite-card";
   return card;
+}
+
+/**
+ * 顯示指定的分頁，並把分頁記在網址上。
+ * @param {string} value 分頁的 `value`。
+ */
+function selectTab(value) {
+  const tab = TABS.find((item) => item.value === value) ?? TABS[0];
+  for (const [name, panel] of Object.entries(ui.panels)) {
+    panel.hidden = name !== tab.value;
+  }
+  const url = new URL(window.location.href);
+  url.hash = tab.hash;
+  window.history.replaceState(null, "", url.hash ? url : url.pathname);
+  if (tab.value === "invitations") {
+    // 打開時才查詢，而且每次都重新整理：排程寄出的邀請狀態會隨時間改變。
+    refreshInvitations();
+  }
+}
+
+/**
+ * 建立管理員的分頁列，並讓分頁與內容區互相標示（無障礙）。
+ * @param {string} current 目前的分頁。
+ * @returns {HTMLElement}
+ */
+function buildTabs(current) {
+  const tabs = LK.Tabs({
+    items: TABS.map(({ value, label }) => ({ value, label })),
+    value: current,
+    fill: true,
+    ariaLabel: "功能",
+    onChange: selectTab,
+  });
+  tabs.id = "tabs";
+  for (const button of tabs.querySelectorAll("[role=tab]")) {
+    const value = button.dataset.value;
+    button.id = `tab-${value}`;
+    button.setAttribute("aria-controls", `panel-${value}`);
+    ui.panels[value].setAttribute("aria-labelledby", button.id);
+  }
+  return tabs;
 }
 
 /**
@@ -1167,10 +1212,6 @@ function showSignedIn() {
   ui.jobCard.id = "job";
   ui.jobCard.hidden = true;
   ui.cards = [formCard, ui.jobCard];
-  const inviteCard = auth.isAdmin ? invitationCard() : null;
-  if (inviteCard) {
-    ui.cards.push(inviteCard);
-  }
 
   const addPasskey = LK.Button({
     label: "新增 passkey",
@@ -1179,8 +1220,10 @@ function showSignedIn() {
     onClick: () => window.location.assign(auth.passkeyUrl),
   });
   addPasskey.id = "add-passkey";
-  ui.main.replaceChildren(
-    ...[
+  const downloadPanel = LK.h(
+    "section",
+    { id: "panel-download", class: "lk-stack lk-stack--loose" },
+    [
       LK.h("p", {
         class: "page-intro callout",
         text: "照片以原始尺寸下載，影片選擇最高位元率的版本，完成後打包成一個 zip 檔。",
@@ -1188,7 +1231,6 @@ function showSignedIn() {
       passkeyTip(),
       formCard,
       ui.jobCard,
-      inviteCard,
       LK.h("div", { class: "page-note" }, [
         LK.h("p", {
           class: "footnote",
@@ -1196,14 +1238,39 @@ function showSignedIn() {
         }),
         addPasskey,
       ]),
-      ui.announcer,
     ].filter(Boolean),
   );
+
+  if (!auth.isAdmin) {
+    // 一般使用者只有下載功能，不顯示分頁。
+    ui.panels = {};
+    ui.main.replaceChildren(downloadPanel, ui.announcer);
+  } else {
+    const inviteCard = invitationCard();
+    ui.cards.push(inviteCard);
+    ui.panels = {
+      download: downloadPanel,
+      invitations: LK.h(
+        "section",
+        { id: "panel-invitations", class: "lk-stack lk-stack--loose" },
+        [inviteCard],
+      ),
+    };
+    for (const panel of Object.values(ui.panels)) {
+      panel.setAttribute("role", "tabpanel");
+    }
+    const current =
+      TABS.find((tab) => tab.hash && tab.hash === window.location.hash)
+        ?.value ?? "download";
+    ui.main.replaceChildren(
+      buildTabs(current),
+      ...Object.values(ui.panels),
+      ui.announcer,
+    );
+    selectTab(current);
+  }
   applyTheme();
   refreshQuota();
-  if (inviteCard) {
-    refreshInvitations();
-  }
 }
 
 /** 初始化頁面：處理登入導回、依登入狀態顯示畫面，並跟隨系統主題。 */
