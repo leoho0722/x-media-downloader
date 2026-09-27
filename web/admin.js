@@ -868,7 +868,7 @@ function tokenCard() {
     children: [
       ...sectionHeading(
         "X API Bearer Token",
-        "Worker 呼叫 X API 時使用的 App-only Bearer Token，加密存放在 SSM Parameter Store；這裡只顯示末 4 碼。",
+        "Worker 呼叫 X API 時使用的 Prod App 的 App-only Bearer Token，加密存放在 SSM Parameter Store；這裡只顯示末 4 碼。",
       ),
       LK.List({
         children: [
@@ -908,7 +908,7 @@ function openTokenDialog() {
     id: "x-api-token",
     label: "新的 Bearer Token",
     type: "password",
-    help: "貼上 X Developer Portal 產生的 Bearer Token；儲存後，新的下載工作會立即使用新的 token。",
+    help: "貼上 X Developer Console 中 Prod App 的 Bearer Token；儲存後，新的下載工作會立即使用新的 token。",
   });
   const submit = LK.Button({ label: "儲存", type: "submit" });
   submit.id = "token-submit";

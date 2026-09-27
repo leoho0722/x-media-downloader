@@ -10,7 +10,7 @@ from rich.console import Console
 from rich.markup import escape
 
 from x_media_downloader import __version__
-from x_media_downloader.config import Settings
+from x_media_downloader.config import AppEnv, Settings
 from x_media_downloader.downloader import DownloadResult, DownloadStatus
 from x_media_downloader.errors import (
     ConfigurationError,
@@ -108,6 +108,16 @@ def download(
             show_default=False,
         ),
     ] = None,
+    env: Annotated[
+        AppEnv | None,
+        typer.Option(
+            "--env",
+            "-e",
+            case_sensitive=False,
+            help="使用哪一組 X API 憑證。預設為 XMD_ENV 或 dev。",
+            show_default=False,
+        ),
+    ] = None,
     env_file: Annotated[
         Path | None,
         typer.Option(
@@ -133,7 +143,7 @@ def download(
         raise typer.BadParameter(str(exc), param_hint="URLS") from exc
 
     settings = _load_settings(
-        env_file, output_dir=output_dir, concurrency=concurrency
+        env_file, output_dir=output_dir, concurrency=concurrency, env=env
     )
     configure_logging(
         LogLevel.DEBUG if verbose else settings.log_level,

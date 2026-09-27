@@ -270,7 +270,7 @@ async def test_run_download_wires_x_api_provider(
 async def test_run_download_requires_bearer_token(tmp_path: Path) -> None:
     settings = Settings(_env_file=None)  # type: ignore[call-arg]
 
-    with pytest.raises(ConfigurationError, match="XMD_X_API_BEARER_TOKEN"):
+    with pytest.raises(ConfigurationError, match="XMD_DEV_X_API_BEARER_TOKEN"):
         await run_download(settings, ["100"], storage=LocalStorage(tmp_path))
 
 

@@ -5,19 +5,23 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import Field, field_validator
 from pydantic_settings import SettingsConfigDict
 
-from x_media_downloader.config import Settings
+from x_media_downloader.config import AppEnv, Settings
 
 
 class ServerlessSettings(Settings):
     """Lambda 的設定；繼承 CLI 的下載設定（並行數、逾時、重試）。
 
-    Bearer Token 不放在環境變數，而是執行時從 SSM Parameter Store 讀取。
+    Lambda 一律使用 Prod App 的憑證：Bearer Token 不放在環境變數，而是
+    執行時從 SSM Parameter Store 讀取，再以 ``x_api_bearer_token`` 傳入。
     """
 
     model_config = SettingsConfigDict(
         env_prefix="XMD_", env_file=None, extra="ignore"
     )
     """只讀取 ``XMD_*`` 環境變數；Lambda 上沒有 ``.env`` 檔。"""
+
+    env: AppEnv = AppEnv.PROD
+    """Lambda 使用 Prod App 的憑證（見 ``x_api_bearer_token_parameter``）。"""
 
     jobs_table: str
     """存放下載工作狀態的 DynamoDB 資料表名稱（``XMD_JOBS_TABLE``）。"""
@@ -57,7 +61,7 @@ class ServerlessSettings(Settings):
     """
 
     x_api_bearer_token_parameter: str
-    """存放 Bearer Token 的 SSM 參數名稱。
+    """存放 Prod App Bearer Token 的 SSM 參數名稱。
 
     環境變數為 ``XMD_X_API_BEARER_TOKEN_PARAMETER``。
     """
@@ -95,3 +99,10 @@ class ServerlessSettings(Settings):
         except (ValueError, ZoneInfoNotFoundError) as exc:
             raise ValueError(f"不是有效的時區：{value}") from exc
         return value
+
+    def _bearer_token_source(self) -> str:
+        """Lambda 的 Bearer Token 來自 SSM 參數，錯誤訊息指向它。"""
+        return (
+            f"SSM 參數 {self.x_api_bearer_token_parameter}"
+            "（Prod App 的 Bearer Token，可在管理後台的憑證管理更換）"
+        )

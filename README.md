@@ -48,7 +48,7 @@ uv sync --all-extras
 ## 第一版：CLI
 
 ```bash
-cp .env.example .env   # 填入 XMD_X_API_BEARER_TOKEN
+cp .env.example .env   # 填入 Dev（與 Prod）App 的 X API 憑證
 
 # 下載一則推文
 uv run xmd download https://x.com/someone/status/1234567890123456789
@@ -58,6 +58,9 @@ uv run xmd download 1234567890123456789 https://x.com/a/status/42 -o ~/Pictures/
 
 # 一併下載被引用推文的媒體
 uv run xmd download https://x.com/someone/status/1234567890123456789 --include-quoted
+
+# 改用 Prod App 的憑證（預設為 XMD_ENV 或 dev）
+uv run xmd download 1234567890123456789 --env prod
 ```
 
 輸出範例：
@@ -78,6 +81,7 @@ uv run xmd download https://x.com/someone/status/1234567890123456789 --include-q
 | `--include-quoted` | 一併下載被引用推文的媒體，存放在原作者的資料夾 |
 | `--overwrite` | 覆寫已存在的檔案（預設略過） |
 | `-c, --concurrency` | 同時下載數量（預設 `XMD_CONCURRENCY` 或 4） |
+| `-e, --env` | 使用哪一組 X API 憑證：`dev` 或 `prod`（預設 `XMD_ENV` 或 `dev`） |
 | `--env-file` | 改用指定的設定檔，取代 `./.env` |
 | `-v, --verbose` | log 加上除錯訊息（每個請求與檔案的細節） |
 
@@ -85,17 +89,26 @@ uv run xmd download https://x.com/someone/status/1234567890123456789 --include-q
 
 ### CLI 設定
 
-設定來源優先順序：CLI 選項 > 環境變數 > `.env`。
+設定來源優先順序：CLI 選項 > 環境變數 > `.env`；留空的值視為未設定。
+
+**X API 憑證**：Dev 與 Prod 各一組，對應 X Developer Console 中兩個環境的 App（「Keys and tokens」頁面的 API Key、API Key Secret 與 Bearer Token）。本機以 CLI 測試時用 Dev（預設）；部署到 Lambda 的服務使用 Prod，Lambda 從 SSM 讀取 Prod 的 Bearer Token（可用 `scripts/put-bearer-token.sh` 把 `.env` 中 Prod 的值存進 SSM，見 [部署指南](docs/DEPLOY.md#3-把-x-api-bearer-token-存進-ssm)）。
 
 | 環境變數 | 預設值 | 說明 |
 | --- | --- | --- |
-| `XMD_X_API_BEARER_TOKEN` | （必填） | X API v2 的 App-only Bearer Token |
+| `XMD_ENV` | `dev` | 使用哪一組憑證：`dev` 或 `prod`（不分大小寫） |
+| `XMD_DEV_X_API_CONSUMER_KEY` / `XMD_DEV_X_API_CONSUMER_SECRET` | 空白 | Dev App 的 Consumer Key 與 Secret |
+| `XMD_DEV_X_API_BEARER_TOKEN` | 空白 | Dev App 的 Bearer Token |
+| `XMD_PROD_X_API_CONSUMER_KEY` / `XMD_PROD_X_API_CONSUMER_SECRET` | 空白 | Prod App 的 Consumer Key 與 Secret |
+| `XMD_PROD_X_API_BEARER_TOKEN` | 空白 | Prod App 的 Bearer Token |
+| `XMD_X_API_BEARER_TOKEN` | 空白 | 直接指定 Bearer Token；有值時優先使用，不看 `XMD_ENV` |
 | `XMD_OUTPUT_DIR` | `downloads` | 輸出目錄 |
 | `XMD_CONCURRENCY` | `4` | 同時下載數量（1～32） |
 | `XMD_TIMEOUT` | `30` | HTTP 逾時秒數 |
 | `XMD_RETRIES` | `2` | 下載遇到網路錯誤、HTTP 429/5xx 時的重試次數（0～10） |
 | `XMD_LOG_LEVEL` | `INFO` | log 最低等級：`DEBUG`、`INFO`、`WARNING`、`ERROR`（不分大小寫） |
 | `XMD_LOG_FORMAT` | `auto` | `auto`（Lambda 用 JSON、其餘用文字）、`text` 或 `json` |
+
+每一組憑證填 Bearer Token，或 Consumer Key 與 Secret 其中一種即可：有 Bearer Token 時直接使用；只有 Consumer Key 與 Secret 時，執行時先向 X 的 `POST /oauth2/token`（OAuth 2.0 client credentials）換取 Bearer Token。log 只會記錄用的是哪一組設定（例如 `XMD_DEV_X_API_BEARER_TOKEN`），不會記錄憑證本身。
 
 ## 第二版：AWS Lambda + Web 介面
 

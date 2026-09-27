@@ -62,7 +62,7 @@ flowchart LR
 | --- | --- |
 | AWS 帳號 | 設定期間需要能建立 IAM 角色、CloudFormation stack 的權限（例如 `AdministratorAccess`）。方式 A 設定完成後，日常部署不再需要個人的 AWS 權限。 |
 | GitHub repository 的管理權限 | 方式 A 需要設定 Environments、變數與 branch protection。 |
-| X Developer 帳號 | 需要可以讀取推文（`GET /2/tweets`）的 X API 方案，並取得 App 的 Bearer Token（見 2.5）。 |
+| X Developer 帳號 | 需要可以讀取推文（`GET /2/tweets`）的 X API 方案。建議建立 Dev 與 Prod 兩個 App：本機 CLI 測試用 Dev，部署的服務用 Prod（見 2.5）。 |
 | 可收信的電子郵件 | 第一位管理員的帳號。 |
 
 ### 2.2 工具
@@ -127,11 +127,41 @@ export AWS_DEFAULT_REGION=ap-northeast-1
 
 > 區域需要支援 Lambda 的 Python 3.14（arm64）執行環境與 Cognito 的 passkey；主要的商用區域都支援。部署後要換區域，需要在新區域重新部署，使用者也要重新邀請。
 
-### 2.5 取得 X API Bearer Token
+### 2.5 取得 X API 憑證並填入 `.env`
 
 1. 登入 [X Developer Console](https://developer.x.com/)。
-2. 建立（或選擇）一個 Project 與 App。
-3. 在 App 的「Keys and tokens」頁面產生 **Bearer Token**，並先複製到安全的地方（只會顯示一次，遺失時需要重新產生）。
+2. 建立（或選擇）一個 Project，並為 Dev 與 Prod 各建立一個 App（例如環境分別設為 Development 與 Production）。
+3. 在每個 App 的「Keys and tokens」頁面取得憑證，並先複製到安全的地方（只會顯示一次，遺失時需要重新產生）：
+   - **API Key** 與 **API Key Secret**（即 Consumer Key 與 Consumer Secret）
+   - **Bearer Token**（也可以不產生，改由程式以 Consumer Key 與 Secret 換取）
+4. 在 repository 根目錄建立 `.env`，填入兩組憑證（`.env` 已列在 `.gitignore`，不會被提交）：
+
+   ```bash
+   cp .env.example .env
+   ```
+
+   ```text
+   XMD_ENV=dev
+
+   XMD_DEV_X_API_CONSUMER_KEY=<Dev 的 API Key>
+   XMD_DEV_X_API_CONSUMER_SECRET=<Dev 的 API Key Secret>
+   XMD_DEV_X_API_BEARER_TOKEN=<Dev 的 Bearer Token，可留空>
+
+   XMD_PROD_X_API_CONSUMER_KEY=<Prod 的 API Key>
+   XMD_PROD_X_API_CONSUMER_SECRET=<Prod 的 API Key Secret>
+   XMD_PROD_X_API_BEARER_TOKEN=<Prod 的 Bearer Token，可留空>
+   ```
+
+   每一組至少要有 Bearer Token，或 Consumer Key 與 Secret 其中一種。
+
+5. （建議）用 CLI 確認兩組憑證都能使用：
+
+   ```bash
+   uv run xmd download <一則公開推文的網址>              # 使用 Dev
+   uv run xmd download <一則公開推文的網址> --env prod   # 使用 Prod
+   ```
+
+   log 的「使用 X API 憑證」會顯示用的是哪一組設定。
 
 不需要設定 App 的「User authentication settings」（OAuth 2.0 PKCE）：本服務以 App-only 的 Bearer Token 讀取公開推文，原因見 [README 的「需求」](../README.md#需求)。
 
@@ -139,13 +169,22 @@ export AWS_DEFAULT_REGION=ap-northeast-1
 
 ## 3. 把 X API Bearer Token 存進 SSM
 
-Worker 每次處理下載工作時，會從 SSM Parameter Store 讀取 Bearer Token。這個值不會放進 GitHub，也不會由部署流程建立或修改。
+部署到 Lambda 的服務使用 **Prod** App 的憑證：Worker 每次處理下載工作時，會從 SSM Parameter Store 讀取 Prod 的 Bearer Token。這個值不會放進 GitHub，也不會由部署流程建立或修改。
+
+用腳本把 `.env` 中 Prod 的值存進 SSM（有 `XMD_PROD_X_API_BEARER_TOKEN` 就直接使用，沒有時以 Prod 的 Consumer Key 與 Secret 向 X 換取；token 不會顯示在畫面上）：
+
+```bash
+scripts/put-bearer-token.sh
+```
+
+也可以直接用 AWS CLI 存入：
 
 ```bash
 aws ssm put-parameter \
   --name /x-media-downloader/x-api-bearer-token \
   --type SecureString \
-  --value '<你的 Bearer Token>'
+  --overwrite \
+  --value '<Prod 的 Bearer Token>'
 ```
 
 確認已建立（只顯示版本，不顯示內容）：
@@ -156,7 +195,7 @@ aws ssm get-parameter \
   --query Parameter.Version
 ```
 
-- 要使用其他參數名稱時，部署時以參數 `BearerTokenParameterName` 指定（**不含**開頭的 `/`，例如 `my-app/x-token`）。
+- 要使用其他參數名稱時，部署時以參數 `BearerTokenParameterName` 指定（**不含**開頭的 `/`，例如 `my-app/x-token`），腳本則以環境變數 `BEARER_TOKEN_PARAMETER=/my-app/x-token` 指定（含開頭的 `/`）。
 - 也可以先跳過這一步，等部署完成、設定好管理員之後，在 Web 的「管理後台 → 憑證管理」直接輸入 Bearer Token；在這之前建立的下載工作會失敗。
 
 ---
@@ -385,17 +424,10 @@ scripts/deploy.sh --parameter-overrides "AuthDomainPrefix=my-xmd DailyJobLimit=3
 - **方式 A**：修改 `production` Environment 的變數 `SAM_PARAMETER_OVERRIDES`，再手動執行 CD。
 - **方式 B**：`scripts/deploy.sh --parameter-overrides "..."`。
 
-### 8.3 更換 X API Bearer Token
+### 8.3 更換 X API 憑證
 
-在「管理後台 → 憑證管理」輸入新的 token，下一個下載工作就會使用新值。也可以用 AWS CLI：
-
-```bash
-aws ssm put-parameter \
-  --name /x-media-downloader/x-api-bearer-token \
-  --type SecureString \
-  --overwrite \
-  --value '<新的 Bearer Token>'
-```
+- **部署的服務（Prod）**：在「管理後台 → 憑證管理」輸入新的 Bearer Token；或更新 `.env` 中 Prod 的值後執行 `scripts/put-bearer-token.sh`。下一個下載工作就會使用新值。
+- **本機 CLI**：直接修改 `.env` 中對應環境的值。
 
 ### 8.4 查看 log
 
@@ -472,7 +504,9 @@ aws cloudformation describe-stack-events \
 | 部署後網頁仍是舊版 | CloudFront 清除快取需要幾分鐘；或瀏覽器快取，強制重新整理（Ctrl/Cmd + Shift + R）。 |
 | 登入時出現 `redirect_mismatch` | 不是從 CloudFront 網址開啟。若使用自訂網域，以參數 `ExtraCallbackUrl` 加入該網址（結尾需有 `/`）。 |
 | 下載工作一開始就失敗：「發生未預期的錯誤」 | 多半是找不到 Bearer Token。確認第 3 節的 SSM 參數存在、名稱與 `BearerTokenParameterName` 一致，或在管理後台的憑證管理設定。Worker 的 log 會出現 `ParameterNotFound`。 |
-| 下載工作失敗，訊息含 `HTTP 401` | Bearer Token 無效或已重新產生，依 8.3 更換。 |
+| 下載工作失敗，訊息含 `HTTP 401` | SSM 中的 Bearer Token 無效或已重新產生，依 8.3 更換。 |
+| `scripts/put-bearer-token.sh`：「X 拒絕了 Prod 的 Consumer Key 與 Secret」 | `.env` 中 Prod 的 API Key 或 API Key Secret 不正確，或已在 X Developer Console 重新產生。 |
+| CLI：「缺少 X API 憑證（XMD_ENV=dev）」 | `.env` 中 Dev 那一組沒有填值；填入 Dev 的憑證，或以 `--env prod` 改用 Prod。 |
 | 下載工作失敗，訊息含 `HTTP 429` | 超過 X API 方案的速率或用量限制，稍後再試或調整方案。 |
 | 部分檔案「無法下載」 | 推文在建立工作後被刪除或設為不公開，其餘檔案仍會打包。 |
 | 查詢工作時出現「媒體清單已過期」 | 超過保留天數（`ArchiveRetentionDays`，預設 1 天），請重新建立下載工作。 |
@@ -549,6 +583,7 @@ aws cloudformation describe-stack-events \
 | `scripts/deploy.sh [sam deploy 參數]` | 建置、部署、產生 `web/config.json`、同步網頁 | `STACK_NAME`、`SAM_CONFIG_ENV`（CD 使用 `ci`） |
 | `scripts/invite-user.sh <email>...` | 邀請使用者（第一位管理員用） | `STACK_NAME` |
 | `scripts/add-admin.sh <email>...` | 把使用者加入 `admins` 群組 | `STACK_NAME` |
+| `scripts/put-bearer-token.sh [.env 檔案]` | 把 `.env` 中 Prod 的 Bearer Token（或以 Consumer Key 與 Secret 換取）存進 SSM | `BEARER_TOKEN_PARAMETER`（預設 `/x-media-downloader/x-api-bearer-token`） |
 
 ### 11.2 相關檔案
 

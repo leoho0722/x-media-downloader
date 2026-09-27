@@ -10,6 +10,7 @@ from typer.testing import CliRunner
 from x_media_downloader import __version__
 from x_media_downloader.cli import app
 from x_media_downloader.config import Settings
+from x_media_downloader.providers.x_api_auth import TOKEN_URL
 from x_media_downloader.providers.x_api_provider import DEFAULT_BASE_URL
 
 TWEETS_URL = f"{DEFAULT_BASE_URL}/tweets"
@@ -182,11 +183,72 @@ def test_download_reports_network_error_without_traceback(
     assert "Traceback" not in result.output
 
 
-def test_download_requires_bearer_token() -> None:
+def test_download_requires_credentials() -> None:
     result = runner.invoke(app, ["download", "100"])
 
     assert result.exit_code == 2
-    assert "缺少 XMD_X_API_BEARER_TOKEN 設定" in result.output
+    assert "缺少 X API 憑證（XMD_ENV=dev）" in result.output
+    assert "XMD_DEV_X_API_BEARER_TOKEN" in result.output
+
+
+@pytest.mark.parametrize(
+    ("args", "env_value", "expected"),
+    [
+        ([], None, "dev-token"),
+        (["--env", "prod"], None, "prod-token"),
+        (["-e", "PROD"], None, "prod-token"),
+        ([], "prod", "prod-token"),
+        (["--env", "dev"], "prod", "dev-token"),
+    ],
+)
+def test_download_uses_credentials_of_selected_env(
+    monkeypatch: pytest.MonkeyPatch,
+    respx_mock: respx.MockRouter,
+    args: list[str],
+    env_value: str | None,
+    expected: str,
+) -> None:
+    monkeypatch.setenv("XMD_DEV_X_API_BEARER_TOKEN", "dev-token")
+    monkeypatch.setenv("XMD_PROD_X_API_BEARER_TOKEN", "prod-token")
+    if env_value is not None:
+        monkeypatch.setenv("XMD_ENV", env_value)
+    route = respx_mock.get(TWEETS_URL).respond(json={"data": []})
+
+    runner.invoke(app, ["download", "100", *args])
+
+    request = route.calls.last.request
+    assert request.headers["Authorization"] == f"Bearer {expected}"
+
+
+def test_download_exchanges_consumer_keys_for_bearer_token(
+    monkeypatch: pytest.MonkeyPatch, respx_mock: respx.MockRouter
+) -> None:
+    monkeypatch.setenv("XMD_DEV_X_API_CONSUMER_KEY", "key")
+    monkeypatch.setenv("XMD_DEV_X_API_CONSUMER_SECRET", "secret")
+    respx_mock.post(TOKEN_URL).respond(
+        json={"token_type": "bearer", "access_token": "exchanged"}
+    )
+    route = respx_mock.get(TWEETS_URL).respond(json={"data": []})
+
+    runner.invoke(app, ["download", "100"])
+
+    request = route.calls.last.request
+    assert request.headers["Authorization"] == "Bearer exchanged"
+
+
+def test_download_reports_rejected_consumer_keys(
+    monkeypatch: pytest.MonkeyPatch, respx_mock: respx.MockRouter
+) -> None:
+    monkeypatch.setenv("XMD_ENV", "prod")
+    monkeypatch.setenv("XMD_PROD_X_API_CONSUMER_KEY", "key")
+    monkeypatch.setenv("XMD_PROD_X_API_CONSUMER_SECRET", "wrong")
+    respx_mock.post(TOKEN_URL).respond(403, json={"errors": []})
+
+    result = runner.invoke(app, ["download", "100"])
+
+    assert result.exit_code == 1
+    assert "X 拒絕了 Consumer Key 與 Secret（HTTP 403）" in result.output
+    assert "XMD_PROD_X_API_CONSUMER_KEY" in result.output
 
 
 def test_download_reads_env_file(

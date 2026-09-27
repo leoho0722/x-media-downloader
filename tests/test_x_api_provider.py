@@ -287,6 +287,20 @@ async def test_unauthorized_raises_authentication_error(
         await provider.get_tweets(["1"])
 
 
+async def test_unauthorized_names_credential_source(
+    respx_mock: respx.MockRouter,
+) -> None:
+    respx_mock.get(TWEETS_URL).respond(401, json={"title": "Unauthorized"})
+
+    async with XApiProvider(
+        "token", credential_source="XMD_PROD_X_API_BEARER_TOKEN"
+    ) as provider:
+        with pytest.raises(
+            AuthenticationError, match="請確認 XMD_PROD_X_API_BEARER_TOKEN"
+        ):
+            await provider.get_tweets(["1"])
+
+
 async def test_rate_limit_raises_with_reset_time(
     provider: XApiProvider, respx_mock: respx.MockRouter
 ) -> None:

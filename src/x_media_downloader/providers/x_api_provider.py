@@ -71,6 +71,7 @@ class XApiProvider(TweetProvider):
         http: httpx.AsyncClient | None = None,
         base_url: str = DEFAULT_BASE_URL,
         timeout: float = 30.0,
+        credential_source: str = "XMD_X_API_BEARER_TOKEN",
     ) -> None:
         """建立 Provider。
 
@@ -79,8 +80,11 @@ class XApiProvider(TweetProvider):
             http: 共用的 HTTP 客戶端；未提供時會自行建立並負責關閉。
             base_url: X API v2 的 base URL。
             timeout: 自行建立 HTTP 客戶端時使用的逾時秒數。
+            credential_source: Bearer Token 來自哪些設定；認證失敗時寫在
+                錯誤訊息中，提示使用者檢查哪個設定。
         """
         self._bearer_token = bearer_token
+        self._credential_source = credential_source
         self._http = http
         self._owns_http = http is None
         self._base_url = base_url.rstrip("/")
@@ -141,7 +145,7 @@ class XApiProvider(TweetProvider):
                 status=response.status_code,
                 rate_limit_reset=response.headers.get("x-rate-limit-reset"),
             )
-            raise _error_from_response(response)
+            raise _error_from_response(response, self._credential_source)
         try:
             payload: JSON = response.json()
         except ValueError as exc:
@@ -149,8 +153,15 @@ class XApiProvider(TweetProvider):
         return payload
 
 
-def _error_from_response(response: httpx.Response) -> ProviderError:
-    """把失敗的 HTTP 回應轉換成對應的例外。"""
+def _error_from_response(
+    response: httpx.Response, credential_source: str
+) -> ProviderError:
+    """把失敗的 HTTP 回應轉換成對應的例外。
+
+    Args:
+        response: 失敗的 HTTP 回應。
+        credential_source: Bearer Token 來自哪些設定，寫在認證錯誤中。
+    """
     try:
         body = response.json()
     except ValueError:
@@ -161,7 +172,7 @@ def _error_from_response(response: httpx.Response) -> ProviderError:
     match response.status_code:
         case 401:
             return AuthenticationError(
-                f"{message}。請確認 XMD_X_API_BEARER_TOKEN。"
+                f"{message}。請確認 {credential_source}。"
             )
         case 429:
             return RateLimitError(

@@ -13,7 +13,9 @@ import boto3
 import pytest
 import respx
 from botocore.exceptions import ClientError
+from pydantic import SecretStr
 
+from x_media_downloader.config import AppEnv
 from x_media_downloader.models import FetchFailure
 from x_media_downloader.providers.x_api_provider import DEFAULT_BASE_URL
 from x_media_downloader.serverless import aws, worker
@@ -245,6 +247,17 @@ async def test_process_job_records_provider_errors(
     assert failed.status is JobStatus.FAILED
     assert failed.error is not None
     assert "HTTP 401" in failed.error
+    # Lambda 的 Bearer Token 來自 SSM，錯誤訊息指向該參數。
+    assert f"SSM 參數 {TOKEN_PARAMETER}" in failed.error
+
+
+def test_lambda_uses_prod_credentials(settings: ServerlessSettings) -> None:
+    assert settings.env is AppEnv.PROD
+    credentials = settings.model_copy(
+        update={"x_api_bearer_token": SecretStr("from-ssm")}
+    ).x_api_credentials()
+    assert credentials.bearer_token is not None
+    assert credentials.bearer_token.get_secret_value() == "from-ssm"
 
 
 async def test_process_job_marks_unexpected_errors_and_reraises(
