@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>X 媒體下載器</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <main class="container">
+      <header>
+        <h1>X 媒體下載器</h1>
+        <p class="subtitle">下載 X 貼文中最高畫質的照片與影片，打包成 zip 檔。</p>
+      </header>
+
+      <form id="download-form" class="card" novalidate>
+        <div class="field">
+          <label for="api-key">API Key</label>
+          <input id="api-key" type="password" autocomplete="off" spellcheck="false" required>
+          <label class="checkbox">
+            <input id="remember-key" type="checkbox">
+            在此瀏覽器記住 API Key
+          </label>
+        </div>
+
+        <div class="field">
+          <label for="urls">推文網址</label>
+          <textarea id="urls" rows="6" spellcheck="false" required
+            placeholder="每行一個推文網址或 ID，最多 20 則&#10;例如：https://x.com/someone/status/1234567890123456789"></textarea>
+        </div>
+
+        <label class="checkbox">
+          <input id="include-quoted" type="checkbox">
+          一併下載被引用推文的媒體
+        </label>
+
+        <p id="form-error" class="error" role="alert" hidden></p>
+
+        <button id="submit" type="submit">開始下載</button>
+      </form>
+
+      <section id="job" class="card" aria-live="polite" hidden>
+        <h2>下載工作</h2>
+        <p id="job-status" class="status"></p>
+        <p id="job-summary"></p>
+        <a id="download-link" class="button" hidden>下載 zip 檔</a>
+        <p id="download-expires" class="hint" hidden></p>
+        <ul id="job-issues" class="issues"></ul>
+      </section>
+    </main>
+  </body>
+</html>

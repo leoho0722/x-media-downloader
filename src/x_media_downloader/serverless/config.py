@@ -1,0 +1,54 @@
+"""Lambda 執行期設定，由 SAM template 以環境變數提供。"""
+
+from pydantic import Field
+from pydantic_settings import SettingsConfigDict
+
+from x_media_downloader.config import Settings
+
+
+class ServerlessSettings(Settings):
+    """Lambda 的設定；繼承 CLI 的下載設定（並行數、逾時、重試）。
+
+    Bearer Token 不放在環境變數，而是執行時從 SSM Parameter Store 讀取。
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="XMD_", env_file=None, extra="ignore"
+    )
+    """只讀取 ``XMD_*`` 環境變數；Lambda 上沒有 ``.env`` 檔。"""
+
+    jobs_table: str
+    """存放下載工作狀態的 DynamoDB 資料表名稱（``XMD_JOBS_TABLE``）。"""
+
+    archive_bucket: str
+    """存放 zip 檔的 S3 bucket 名稱（``XMD_ARCHIVE_BUCKET``）。"""
+
+    x_api_bearer_token_parameter: str
+    """存放 Bearer Token 的 SSM 參數名稱。
+
+    環境變數為 ``XMD_X_API_BEARER_TOKEN_PARAMETER``。
+    """
+
+    worker_function: str | None = None
+    """Worker Lambda 的函式名稱（``XMD_WORKER_FUNCTION``）。
+
+    只有 API Lambda 需要此設定。
+    """
+
+    max_tweets_per_job: int = Field(default=20, ge=1, le=100)
+    """每個下載工作最多可包含的推文數（``XMD_MAX_TWEETS_PER_JOB``）。"""
+
+    download_url_expires: int = Field(default=3600, ge=60, le=604800)
+    """zip 下載連結的有效秒數（``XMD_DOWNLOAD_URL_EXPIRES``）。"""
+
+    job_retention_days: int = Field(default=1, ge=1, le=365)
+    """下載工作紀錄保留天數（``XMD_JOB_RETENTION_DAYS``）。
+
+    到期後由 DynamoDB TTL 自動刪除。
+    """
+
+    job_stale_seconds: int = Field(default=960, ge=60)
+    """工作超過此秒數仍未完成即視為逾時（``XMD_JOB_STALE_SECONDS``）。
+
+    預設為 Worker 的 15 分鐘上限再加 1 分鐘。
+    """

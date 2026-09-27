@@ -1,0 +1,17 @@
+# AWS SAM CLI 設定；區域請以 --region 或 AWS_REGION 指定。
+version = 0.1
+
+[default.global.parameters]
+stack_name = "x-media-downloader"
+
+[default.build.parameters]
+# 直接在專案目錄執行 Makefile，避免複製 .venv 等大型目錄。
+build_in_source = true
+
+[default.validate.parameters]
+lint = true
+
+[default.deploy.parameters]
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+resolve_s3 = true

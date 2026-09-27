@@ -1,0 +1,330 @@
+"""API Lambda 的測試。"""
+
+import base64
+import json
+from typing import Any
+
+import boto3
+import pytest
+from botocore.stub import Stubber
+
+from x_media_downloader.serverless import aws
+from x_media_downloader.serverless.api import (
+    ApiDependencies,
+    LambdaWorkerLauncher,
+    handle_request,
+    handler,
+)
+from x_media_downloader.serverless.archive import ArchiveStore
+from x_media_downloader.serverless.config import ServerlessSettings
+from x_media_downloader.serverless.jobs import JobRepository, JobStatus
+
+from .conftest import (
+    ARCHIVE_BUCKET,
+    JOBS_TABLE,
+    REGION,
+    TOKEN_PARAMETER,
+    FakeClock,
+)
+
+JOBS_RESOURCE = "/api/jobs"
+"""建立工作的 API 路徑。"""
+
+JOB_RESOURCE = "/api/jobs/{job_id}"
+"""查詢工作的 API 路徑（API Gateway resource 格式）。"""
+
+
+class FakeLauncher:
+    """記錄啟動請求、不呼叫 Lambda 的 Worker 啟動器。"""
+
+    def __init__(self, error: Exception | None = None) -> None:
+        """設定啟動時是否拋出例外。"""
+        self.error = error
+        """啟動時要拋出的例外；``None`` 表示成功。"""
+
+        self.launched: list[str] = []
+        """已啟動的工作 ID。"""
+
+    def launch(self, job_id: str) -> None:
+        """記錄工作 ID，或拋出預設的例外。"""
+        if self.error is not None:
+            raise self.error
+        self.launched.append(job_id)
+
+
+@pytest.fixture
+def launcher() -> FakeLauncher:
+    """回傳記錄啟動請求的 Worker 啟動器。"""
+    return FakeLauncher()
+
+
+@pytest.fixture
+def dependencies(
+    settings: ServerlessSettings,
+    repository: JobRepository,
+    archives: ArchiveStore,
+    launcher: FakeLauncher,
+    clock: FakeClock,
+) -> ApiDependencies:
+    """回傳以 moto 與假元件組成的 API 相依元件。"""
+    return ApiDependencies(
+        settings=settings,
+        repository=repository,
+        archives=archives,
+        launcher=launcher,
+        clock=clock,
+    )
+
+
+def _post(body: Any, *, raw: str | None = None) -> dict[str, Any]:
+    """建立 ``POST /api/jobs`` 的 API Gateway 事件。"""
+    return {
+        "httpMethod": "POST",
+        "resource": JOBS_RESOURCE,
+        "body": raw if raw is not None else json.dumps(body),
+        "isBase64Encoded": False,
+    }
+
+
+def _get(job_id: str) -> dict[str, Any]:
+    """建立 ``GET /api/jobs/{job_id}`` 的 API Gateway 事件。"""
+    return {
+        "httpMethod": "GET",
+        "resource": JOB_RESOURCE,
+        "pathParameters": {"job_id": job_id},
+    }
+
+
+def _body(response: dict[str, Any]) -> Any:
+    """解析回應的 JSON body。"""
+    return json.loads(response["body"])
+
+
+def test_create_job_stores_job_and_launches_worker(
+    dependencies: ApiDependencies,
+    repository: JobRepository,
+    launcher: FakeLauncher,
+) -> None:
+    response = handle_request(
+        _post(
+            {
+                "urls": [
+                    "https://x.com/a/status/1",
+                    "2",
+                    "https://twitter.com/a/status/1/photo/1",
+                ],
+                "include_quoted": True,
+            }
+        ),
+        dependencies,
+    )
+
+    assert response["statusCode"] == 202
+    assert response["headers"]["Cache-Control"] == "no-store"
+    body = _body(response)
+    assert body["status"] == "pending"
+    assert body["tweet_ids"] == ["1", "2"]
+    assert body["include_quoted"] is True
+    assert launcher.launched == [body["job_id"]]
+    stored = repository.get(body["job_id"])
+    assert stored is not None
+    assert stored.tweet_ids == ("1", "2")
+
+
+def test_create_job_accepts_base64_body(
+    dependencies: ApiDependencies,
+) -> None:
+    event = _post(None, raw=base64.b64encode(b'{"urls": ["1"]}').decode())
+    event["isBase64Encoded"] = True
+
+    response = handle_request(event, dependencies)
+
+    assert response["statusCode"] == 202
+    assert _body(response)["include_quoted"] is False
+
+
+@pytest.mark.parametrize(
+    ("event", "message"),
+    [
+        (_post(None, raw="not json"), "請求內容必須是 JSON"),
+        (_post(["1"]), "請求內容必須是 JSON 物件"),
+        (_post({}), "請提供至少一個推文網址（urls）"),
+        (_post({"urls": []}), "請提供至少一個推文網址（urls）"),
+        (_post({"urls": "1"}), "請提供至少一個推文網址（urls）"),
+        (_post({"urls": [1]}), "請提供至少一個推文網址（urls）"),
+        (
+            _post({"urls": ["1"], "include_quoted": "yes"}),
+            "include_quoted 必須是布林值",
+        ),
+        (
+            _post({"urls": [str(i) for i in range(1, 22)]}),
+            "每個工作最多 20 則推文",
+        ),
+    ],
+)
+def test_create_job_rejects_invalid_requests(
+    dependencies: ApiDependencies,
+    launcher: FakeLauncher,
+    event: dict[str, Any],
+    message: str,
+) -> None:
+    response = handle_request(event, dependencies)
+
+    assert response["statusCode"] == 400
+    assert _body(response)["message"] == message
+    assert launcher.launched == []
+
+
+def test_create_job_lists_invalid_urls(dependencies: ApiDependencies) -> None:
+    response = handle_request(
+        _post({"urls": ["1", "bad", "https://example.com/a/status/2"]}),
+        dependencies,
+    )
+
+    assert response["statusCode"] == 400
+    assert _body(response)["invalid"] == [
+        "bad",
+        "https://example.com/a/status/2",
+    ]
+
+
+def test_create_job_marks_job_failed_when_worker_cannot_start(
+    dependencies: ApiDependencies, jobs_table: Any
+) -> None:
+    failing = ApiDependencies(
+        settings=dependencies.settings,
+        repository=dependencies.repository,
+        archives=dependencies.archives,
+        launcher=FakeLauncher(RuntimeError("Lambda 無法呼叫")),
+        clock=dependencies.clock,
+    )
+
+    response = handle_request(_post({"urls": ["1"]}), failing)
+
+    assert response["statusCode"] == 500
+    [item] = jobs_table.scan()["Items"]
+    assert item["status"] == "failed"
+    assert item["error"] == "無法啟動下載工作"
+
+
+def test_get_pending_job(dependencies: ApiDependencies) -> None:
+    job = dependencies.repository.create(["1"], include_quoted=False)
+
+    response = handle_request(_get(job.id), dependencies)
+
+    assert response["statusCode"] == 200
+    body = _body(response)
+    assert body["status"] == "pending"
+    assert "download_url" not in body
+
+
+def test_get_succeeded_job_includes_fresh_download_url(
+    dependencies: ApiDependencies,
+) -> None:
+    job = dependencies.repository.create(["1"], include_quoted=False)
+    dependencies.repository.mark_succeeded(
+        job.id, archive_key=f"archives/{job.id}.zip", saved=2
+    )
+
+    response = handle_request(_get(job.id), dependencies)
+
+    body = _body(response)
+    assert body["status"] == "succeeded"
+    assert body["saved"] == 2
+    assert (
+        f"{ARCHIVE_BUCKET}.s3.{REGION}.amazonaws.com" in body["download_url"]
+    )
+    assert "x-media-20260927-120000.zip" in body["download_url"]
+    assert body["download_expires_at"] == "2026-09-27T13:00:00+00:00"
+
+
+def test_get_stale_job_is_reported_as_timed_out(
+    dependencies: ApiDependencies, clock: FakeClock
+) -> None:
+    job = dependencies.repository.create(["1"], include_quoted=False)
+    dependencies.repository.mark_running(job.id)
+    clock.advance(961)
+
+    body = _body(handle_request(_get(job.id), dependencies))
+
+    assert body["status"] == "failed"
+    assert body["error"] == "下載工作逾時"
+
+
+def test_get_recent_running_job_is_not_stale(
+    dependencies: ApiDependencies, clock: FakeClock
+) -> None:
+    job = dependencies.repository.create(["1"], include_quoted=False)
+    dependencies.repository.mark_running(job.id)
+    clock.advance(900)
+
+    body = _body(handle_request(_get(job.id), dependencies))
+
+    assert body["status"] == "running"
+
+
+@pytest.mark.parametrize("job_id", ["0" * 32, "not-a-job", "../../etc"])
+def test_get_unknown_job_returns_404(
+    dependencies: ApiDependencies, job_id: str
+) -> None:
+    response = handle_request(_get(job_id), dependencies)
+
+    assert response["statusCode"] == 404
+    assert _body(response)["message"] == "找不到此下載工作"
+
+
+def test_unknown_route_returns_404(dependencies: ApiDependencies) -> None:
+    response = handle_request(
+        {"httpMethod": "DELETE", "resource": JOBS_RESOURCE}, dependencies
+    )
+
+    assert response["statusCode"] == 404
+
+
+def test_lambda_worker_launcher_invokes_asynchronously() -> None:
+    client = boto3.client("lambda", region_name=REGION)
+    with Stubber(client) as stubber:
+        stubber.add_response(
+            "invoke",
+            {"StatusCode": 202},
+            {
+                "FunctionName": "xmd-worker",
+                "InvocationType": "Event",
+                "Payload": b'{"job_id": "abc"}',
+            },
+        )
+
+        LambdaWorkerLauncher(client, "xmd-worker").launch("abc")
+
+        stubber.assert_no_pending_responses()
+
+
+def test_handler_wires_aws_resources(
+    monkeypatch: pytest.MonkeyPatch,
+    jobs_table: Any,
+    s3_client: Any,
+) -> None:
+    monkeypatch.setenv("XMD_JOBS_TABLE", JOBS_TABLE)
+    monkeypatch.setenv("XMD_ARCHIVE_BUCKET", ARCHIVE_BUCKET)
+    monkeypatch.setenv("XMD_X_API_BEARER_TOKEN_PARAMETER", TOKEN_PARAMETER)
+    monkeypatch.setenv("XMD_WORKER_FUNCTION", "xmd-worker")
+    aws.reset()
+    job = aws.job_repository().create(["1"], include_quoted=False)
+
+    response = handler(_get(job.id), None)
+
+    assert response["statusCode"] == 200
+    assert _body(response)["status"] == JobStatus.PENDING.value
+
+
+def test_handler_requires_worker_function(
+    monkeypatch: pytest.MonkeyPatch, aws_environment: None
+) -> None:
+    monkeypatch.setenv("XMD_JOBS_TABLE", JOBS_TABLE)
+    monkeypatch.setenv("XMD_ARCHIVE_BUCKET", ARCHIVE_BUCKET)
+    monkeypatch.setenv("XMD_X_API_BEARER_TOKEN_PARAMETER", TOKEN_PARAMETER)
+    monkeypatch.delenv("XMD_WORKER_FUNCTION", raising=False)
+    aws.reset()
+
+    with pytest.raises(RuntimeError, match="XMD_WORKER_FUNCTION"):
+        handler(_get("0" * 32), None)

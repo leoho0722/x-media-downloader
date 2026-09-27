@@ -5,7 +5,8 @@
 - Python 3.14、`httpx.AsyncClient` 非同步並行下載
 - 透過 **X 官方 REST API v2**（App-only Bearer Token）取得推文
 - Provider 架構：推文來源與下載流程解耦，方便日後擴充
-- 第一版提供 CLI；第二版規劃 AWS Lambda（Serverless）+ Web 介面
+- **第一版：CLI**（`xmd`）
+- **第二版：AWS Lambda（Serverless）+ Web 介面**，下載結果打包成 zip 並提供限時下載連結
 
 ## 畫質選擇規則
 
@@ -20,30 +21,29 @@
 - X API v2 的 **Bearer Token**（需在 [X Developer Portal](https://developer.x.com/) 建立 App；讀取推文需付費方案）
 - 以 App-only 認證只能讀取**公開**推文
 
-## 快速開始
+## 開發環境
 
-### 使用 Dev Container（建議）
+### Dev Container（建議）
 
-1. 以 VS Code 開啟專案，執行「Dev Containers: Reopen in Container」。
-2. 容器建立後會自動執行 `uv sync --locked` 安裝所有相依套件。
-3. 複製設定檔並填入 Bearer Token：
+以 VS Code 開啟專案，執行「Dev Containers: Reopen in Container」。容器包含：
 
-   ```bash
-   cp .env.example .env
-   ```
+- Python 3.14、uv
+- AWS CLI、AWS SAM CLI（第二版部署用）
+- 建立後自動執行 `uv sync --locked --all-extras`
 
 ### 本機環境
 
 需要 [uv](https://docs.astral.sh/uv/)（會自動安裝 Python 3.14）：
 
 ```bash
-uv sync
-cp .env.example .env   # 填入 XMD_X_API_BEARER_TOKEN
+uv sync --all-extras
 ```
 
-## 使用方式
+## 第一版：CLI
 
 ```bash
+cp .env.example .env   # 填入 XMD_X_API_BEARER_TOKEN
+
 # 下載一則推文
 uv run xmd download https://x.com/someone/status/1234567890123456789
 
@@ -54,14 +54,17 @@ uv run xmd download 1234567890123456789 https://x.com/a/status/42 -o ~/Pictures/
 uv run xmd download https://x.com/someone/status/1234567890123456789 --include-quoted
 ```
 
-檔案存放規則為 `{輸出目錄}/{screen_name}/{tweet_id}_{n}.{ext}`，`n` 為媒體在推文中的順序（從 1 起算）：
+輸出範例：
 
 ```text
-downloads/
-└── someone/
-    ├── 1234567890123456789_1.jpg
-    └── 1234567890123456789_2.mp4
+正在下載 1 則推文到 downloads
+已儲存 someone/1234567890123456789_1.jpg
+已儲存 someone/1234567890123456789_2.mp4
+
+完成：已儲存 2、已略過 0、失敗 0。
 ```
+
+檔案存放規則為 `{輸出目錄}/{screen_name}/{tweet_id}_{n}.{ext}`，`n` 為媒體在推文中的順序（從 1 起算）。
 
 | 選項 | 說明 |
 | --- | --- |
@@ -73,7 +76,7 @@ downloads/
 
 結束代碼：`0` 全部成功（含略過已存在的檔案）、`1` 有推文或檔案失敗、`2` 參數或設定錯誤。
 
-## 設定
+### CLI 設定
 
 設定來源優先順序：CLI 選項 > 環境變數 > `.env`。
 
@@ -85,58 +88,148 @@ downloads/
 | `XMD_TIMEOUT` | `30` | HTTP 逾時秒數 |
 | `XMD_RETRIES` | `2` | 下載遇到網路錯誤、HTTP 429/5xx 時的重試次數（0～10） |
 
-## 架構
+## 第二版：AWS Lambda + Web 介面
+
+### 架構
 
 ```mermaid
 flowchart LR
-    CLI["cli.py<br/>Typer CLI"] --> Service["service.py<br/>下載流程"]
-    Lambda["（第二版）Lambda handler"] -.-> Service
-    Service --> Provider["TweetProvider<br/>（介面）"]
-    Provider --> XApi["XApiProvider<br/>GET /2/tweets"]
-    Service --> Quality["quality.py<br/>最高畫質選擇"]
-    Service --> Downloader["MediaDownloader<br/>httpx.AsyncClient"]
-    Downloader --> Storage["Storage<br/>（介面）"]
-    Storage --> Local["LocalStorage"]
-    Storage -.-> S3["（第二版）S3Storage"]
+    Browser["瀏覽器<br/>web/"] -->|HTTPS| CF["CloudFront"]
+    CF -->|"/*"| WebBucket[("S3<br/>靜態網頁")]
+    CF -->|"/api/*（x-api-key）"| APIGW["API Gateway REST API<br/>API Key + Usage Plan"]
+    APIGW --> ApiFn["API Lambda"]
+    ApiFn -->|建立／查詢工作| DDB[("DynamoDB<br/>下載工作（TTL）")]
+    ApiFn -->|非同步呼叫| WorkerFn["Worker Lambda"]
+    WorkerFn -->|Bearer Token| SSM["SSM Parameter Store"]
+    WorkerFn -->|GET /2/tweets| XAPI["X API v2"]
+    WorkerFn -->|下載媒體| CDN["X 媒體 CDN"]
+    WorkerFn -->|上傳 zip| Archive[("S3<br/>zip（lifecycle 1 天）")]
+    WorkerFn -->|更新狀態| DDB
+    ApiFn -.->|presigned URL| Archive
 ```
+
+流程：
+
+1. Web 介面送出 `POST /api/jobs`，API Lambda 建立工作（DynamoDB）並**非同步**呼叫 Worker Lambda，立即回應工作 ID。
+2. Worker Lambda 從 SSM 讀取 Bearer Token，重用第一版的下載流程（`service.run_download`）把媒體下載到 `/tmp`，打包成 zip 上傳 S3，最後更新工作狀態。
+3. Web 介面輪詢 `GET /api/jobs/{job_id}`（間隔 2 秒起逐步拉長到 10 秒，節省配額）；完成後取得 zip 的 presigned 下載連結。
+
+| 項目 | 設計 |
+| --- | --- |
+| 部署 | AWS SAM（`template.yaml`），以 Makefile + uv 依 `uv.lock` 建置 |
+| Lambda | Python 3.14、arm64（Graviton） |
+| 存取控制 | API Gateway 原生 API Key + Usage Plan（預設每秒 1 次、每日 200 次） |
+| 單次上限 | 每個工作最多 20 則推文 |
+| 保留期限 | zip 檔與工作紀錄保留 1 天；下載連結有效 1 小時（每次查詢會重新簽發） |
+| 逾時 | Worker 最長 15 分鐘；超過 16 分鐘仍未完成的工作會回報逾時 |
+
+### 部署
+
+前置作業：已設定 AWS 認證（`aws configure` 或 SSO），並安裝 AWS CLI 與 SAM CLI（Dev Container 已內建）。
+
+1. 把 X API Bearer Token 存到 SSM Parameter Store（SecureString）：
+
+   ```bash
+   aws ssm put-parameter \
+     --name /x-media-downloader/x-api-bearer-token \
+     --type SecureString \
+     --value '<你的 Bearer Token>'
+   ```
+
+2. 建置並部署（第一次加上 `--guided` 以選擇區域等設定）：
+
+   ```bash
+   scripts/deploy.sh --guided
+   ```
+
+   腳本會依序執行 `sam build`、`sam deploy`，再把 `web/` 同步到 S3 並清除 CloudFront 快取，最後印出 Web 網址與取得 API Key 的指令。
+
+3. 取得 API Key 的值：
+
+   ```bash
+   aws apigateway get-api-key --api-key <ApiKeyId> --include-value --query value --output text
+   ```
+
+4. 開啟 Web 網址，輸入 API Key 與推文網址即可下載。
+
+可在部署時覆寫的參數（`sam deploy --parameter-overrides`）：
+
+| 參數 | 預設值 | 說明 |
+| --- | --- | --- |
+| `BearerTokenParameterName` | `x-media-downloader/x-api-bearer-token` | SSM 參數名稱（不含開頭的 `/`） |
+| `ApiRateLimit` / `ApiBurstLimit` | `1` / `2` | 每秒請求數與瞬間請求數上限 |
+| `ApiDailyQuota` | `200` | 每日請求數上限（含建立工作與輪詢） |
+| `MaxTweetsPerJob` | `20` | 每個工作最多推文數 |
+| `ArchiveRetentionDays` | `1` | zip 檔與工作紀錄保留天數 |
+| `DownloadUrlExpiresSeconds` | `3600` | 下載連結有效秒數 |
+| `WorkerMemorySize` | `1024` | Worker 記憶體（MB） |
+| `WorkerEphemeralStorageSize` | `2048` | Worker `/tmp` 空間（MB），需容納一次下載的所有媒體 |
+
+### API
+
+所有請求都需要 `x-api-key` 標頭；未帶或錯誤回應 `403`，超過限流或配額回應 `429`。
+
+`POST /api/jobs`：建立下載工作，回應 `202`。
+
+```json
+{"urls": ["https://x.com/someone/status/1234567890123456789"], "include_quoted": false}
+```
+
+`GET /api/jobs/{job_id}`：查詢工作。`status` 為 `pending`、`running`、`succeeded` 或 `failed`；成功時附上 `download_url` 與 `download_expires_at`。
+
+```json
+{
+  "job_id": "3f0c…",
+  "status": "succeeded",
+  "tweet_ids": ["1234567890123456789"],
+  "include_quoted": false,
+  "saved": 2,
+  "failures": [],
+  "tweets_without_media": [],
+  "error": null,
+  "download_url": "https://….s3.ap-northeast-1.amazonaws.com/archives/3f0c….zip?X-Amz-…",
+  "download_expires_at": "2026-09-27T13:00:00+00:00"
+}
+```
+
+## 程式架構
 
 | 模組 | 職責 |
 | --- | --- |
 | `models.py` | 與 Provider 無關的領域模型（`Tweet`、`Media`、`VideoVariant`） |
 | `providers/base.py` | `TweetProvider` 介面：取得推文並轉換成領域模型 |
-| `providers/x_api_provider.py` | X API v2 實作：一次最多查 100 則、錯誤轉換（401／429／其他） |
+| `providers/x_api_provider.py` | X API v2 實作：一次最多查 100 則、錯誤轉換（401／429／網路錯誤） |
 | `quality.py` | 照片 `name=orig` 改寫、影片最高位元率挑選 |
 | `naming.py` | 產生 `{screen_name}/{tweet_id}_{n}.{ext}` 儲存鍵 |
 | `downloader.py` | 並行下載、暫時性錯誤重試、略過已存在的檔案 |
 | `storage.py` | `Storage` 介面與本機實作（先寫 `.part` 再改名，避免殘留不完整檔案） |
-| `service.py` | 串接 Provider → 下載規劃 → 下載，產出 `DownloadReport` |
-| `cli.py` | Typer CLI、輸出結果與結束代碼 |
+| `service.py` | 串接 Provider → 下載規劃 → 下載，CLI 與 Lambda 共用 |
+| `cli.py` | 第一版 Typer CLI |
+| `serverless/api.py` | 第二版 API Lambda：建立／查詢工作 |
+| `serverless/worker.py` | 第二版 Worker Lambda：下載、打包 zip、上傳 S3 |
+| `serverless/jobs.py` | 下載工作模型與 DynamoDB 儲存庫 |
+| `serverless/archive.py` | zip 打包、S3 上傳與 presigned URL |
+| `web/` | 第二版 Web 介面（原生 HTML／JS／CSS） |
+| `template.yaml` | 第二版 AWS 基礎設施（SAM） |
 
 設計重點：
 
 - **Provider 架構**：`service` 只依賴 `TweetProvider` 介面，新增推文來源只需實作 `get_tweets()` 並在 `providers/factory.py` 建立。
 - **Bearer Token 不外洩**：Provider 與下載器共用同一個 `httpx.AsyncClient`，但 Token 只加在 X API 請求上，不會送到媒體 CDN。
 - **個別失敗不中斷整批**：找不到的推文、下載失敗的檔案會列在報告中；只有認證失敗、速率限制等影響整批的錯誤才會中止。
-
-## 第二版規劃：AWS Lambda + Web 介面
-
-第一版已把下載流程（`service.run_download`）與介面、儲存位置解耦，第二版預計：
-
-1. 新增 `S3Storage` 實作 `Storage` 介面，以 multipart upload 串流寫入 S3。
-2. 新增 Lambda handler，重用 `run_download(settings, tweet_ids, storage=S3Storage(...))`；Bearer Token 由 Secrets Manager／環境變數提供。
-3. 透過 API Gateway（或 Lambda Function URL）提供 API，回傳 S3 presigned URL 供下載。
-4. 提供 Web 前端輸入推文網址並顯示下載結果。
+- **Worker 不重複執行**：以 DynamoDB 條件式更新確保同一工作只處理一次，並關閉 Lambda 非同步呼叫的自動重試，避免重複消耗 X API 額度。
 
 ## 開發
 
 ```bash
 uv run ruff check .          # Lint（PEP 8、PEP 257 等規則）
 uv run ruff format .         # 格式化（每行 79 字元）
-uv run pytest                # 測試
+uv run pytest                # 測試（AWS 服務以 moto 模擬，HTTP 以 respx 模擬）
+sam validate --lint          # 驗證 SAM template
 ```
 
 - 程式註解與 docstring 一律使用正體中文；class、property、常數皆需撰寫 docstring。
-- CI（GitHub Actions）會在 push 到 `main` 與每個 Pull Request 執行 lint、格式檢查與測試。
+- CI（GitHub Actions）會在 push 到 `main` 與每個 Pull Request 執行 lint、格式檢查、測試、template 驗證與前端語法檢查。
 
 ## 授權
 

@@ -1,0 +1,69 @@
+"""建立 Lambda 共用的 AWS 資源（每個執行環境只建立一次）。"""
+
+from datetime import timedelta
+from functools import cache
+from typing import Any
+
+import boto3
+from botocore.config import Config
+
+from x_media_downloader.serverless.archive import ArchiveStore
+from x_media_downloader.serverless.config import ServerlessSettings
+from x_media_downloader.serverless.jobs import JobRepository
+
+S3_CONFIG = Config(
+    signature_version="s3v4", s3={"addressing_style": "virtual"}
+)
+"""S3 client 設定：presigned URL 使用 SigV4 與區域性的 virtual-hosted 網址。"""
+
+
+@cache
+def settings() -> ServerlessSettings:
+    """回傳從環境變數載入的設定。"""
+    return ServerlessSettings()  # type: ignore[call-arg]
+
+
+@cache
+def job_repository() -> JobRepository:
+    """回傳下載工作的 DynamoDB 儲存庫。"""
+    config = settings()
+    table = boto3.resource("dynamodb").Table(config.jobs_table)
+    return JobRepository(
+        table, retention=timedelta(days=config.job_retention_days)
+    )
+
+
+@cache
+def archive_store() -> ArchiveStore:
+    """回傳 zip 檔的 S3 儲存空間。"""
+    return ArchiveStore(
+        boto3.client("s3", config=S3_CONFIG), settings().archive_bucket
+    )
+
+
+@cache
+def lambda_client() -> Any:
+    """回傳 Lambda client。"""
+    return boto3.client("lambda")
+
+
+@cache
+def bearer_token() -> str:
+    """從 SSM Parameter Store 讀取 X API Bearer Token（SecureString）。"""
+    response = boto3.client("ssm").get_parameter(
+        Name=settings().x_api_bearer_token_parameter, WithDecryption=True
+    )
+    token: str = response["Parameter"]["Value"]
+    return token
+
+
+def reset() -> None:
+    """清除快取的設定與 client（供測試使用）。"""
+    for factory in (
+        settings,
+        job_repository,
+        archive_store,
+        lambda_client,
+        bearer_token,
+    ):
+        factory.cache_clear()
