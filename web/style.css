@@ -111,32 +111,6 @@ body {
   color: var(--text-secondary);
 }
 
-.invite-trail {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-4);
-}
-
-/*
- * 邀請清單要能看到完整的電子郵件：文字換行而不截斷；窄螢幕上狀態與
- * 「重新寄送」移到文字下方。
- */
-#invitations .lk-row__title,
-#invitations .lk-row__sub {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-@media (max-width: 480px) {
-  #invitations .lk-row {
-    flex-wrap: wrap;
-    row-gap: var(--spacing-8);
-  }
-
-  #invitations .lk-row__body {
-    flex-basis: 100%;
-  }
-}
 
 .noscript {
   max-width: var(--content-max);
@@ -151,4 +125,147 @@ body {
   overflow: hidden;
   clip: rect(0 0 0 0);
   white-space: nowrap;
+}
+
+/* 管理員的頁首有三個動作：窄螢幕上隱藏電子郵件，保留「管理後台／返回下載」與登出。 */
+@media (max-width: 480px) {
+  .account--compact {
+    display: none;
+  }
+}
+
+/* ── 管理後台 ─────────────────────────────────────────────── */
+
+.admin-page {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: var(--spacing-24) var(--spacing-16) var(--spacing-48);
+}
+
+/* 桌機：左側選單 + 內容；手機：選單改為內容上方的分頁。 */
+.admin-layout {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: var(--spacing-24);
+  align-items: start;
+}
+
+.admin-mobile-nav {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .admin-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .admin-nav {
+    display: none;
+  }
+
+  .admin-mobile-nav {
+    display: block;
+  }
+}
+
+.admin-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--spacing-12);
+}
+
+.admin-heading__text {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.admin-heading__text > * + * {
+  margin-top: var(--spacing-4);
+}
+
+.admin-heading__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-8);
+}
+
+/* 手機上兩欄、桌機上最多一列排滿。 */
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: var(--spacing-12);
+}
+
+.stat-card p {
+  margin: 0;
+}
+
+.stat-label {
+  color: var(--text-secondary);
+}
+
+.stat-value {
+  color: var(--text-primary);
+}
+
+.stat-note {
+  color: var(--text-tertiary);
+}
+
+/* 側邊選單是連結，但不需要底線；選取狀態由 LeoKit 的 selected 樣式表達。 */
+.admin-nav .lk-row {
+  text-decoration: none;
+}
+
+/*
+ * 後台表格：儲存格不換行，窄螢幕上改在表格容器內水平捲動；只有較長的
+ * 「說明」欄允許換行。
+ */
+.admin-page .lk-table td {
+  white-space: nowrap;
+}
+
+#invitations-table td:nth-child(3) {
+  min-width: 14em;
+  white-space: normal;
+}
+
+.filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-8);
+}
+
+.table-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-4);
+}
+
+.user-search {
+  max-width: 360px;
+}
+
+/* 原生 dialog：外觀交給內層的 LeoKit Dialog，背景使用 scrim token。 */
+dialog.modal {
+  width: min(100% - 2 * var(--spacing-16), 480px);
+  max-width: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+}
+
+dialog.modal::backdrop {
+  background: var(--bg-scrim);
+}
+
+dialog.modal .lk-dialog {
+  max-width: none;
+}
+
+/* 沒有提示時不佔位置，避免在堆疊版面中多出一段間距。 */
+.form-banner:empty {
+  display: none;
 }

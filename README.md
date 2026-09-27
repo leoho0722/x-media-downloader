@@ -8,7 +8,7 @@
 - **第一版：CLI**（`xmd`）
 - **第二版：AWS Lambda（Serverless）+ Web 介面**，下載結果打包成 zip 並提供限時下載連結
 - Web 介面採用 **LeoKit Design System**，以 **Cognito 邀請制登入**（密碼或 passkey），每人每日有下載工作上限
-- 管理員可以在網頁上**邀請使用者**：邀請信附上臨時密碼與登入網址，寄信額度用完時自動排到隔天寄送
+- 管理員有獨立的**管理後台**：邀請使用者（寄信額度用完時自動排到隔天寄送）、管理帳號、查看用量、更換 X API Bearer Token
 - **XMDLogger**：以正體中文輸出 log，terminal 為易讀文字、CloudWatch 為可查詢的 JSON
 
 ## 畫質選擇規則
@@ -116,8 +116,9 @@ flowchart LR
     WorkerFn -->|上傳 zip| Archive[("S3<br/>zip（lifecycle 1 天）")]
     WorkerFn -->|更新狀態| DDB
     ApiFn -.->|presigned URL| Archive
-    ApiFn -->|"邀請（管理員）"| Invites[("DynamoDB<br/>邀請（TTL）")]
-    ApiFn -->|AdminCreateUser| Cognito
+    ApiFn -->|"邀請（管理後台）"| Invites[("DynamoDB<br/>邀請（TTL）")]
+    ApiFn -->|"建立帳號、管理使用者"| Cognito
+    ApiFn -.->|"更換 Bearer Token（管理後台）"| SSM
     Cognito -->|寄信前| MessageFn["自訂訊息 Lambda<br/>附網址的邀請信"]
     MessageFn -->|記錄寄信數量| Usage
     Schedule["EventBridge<br/>每小時"] --> SenderFn["排程寄送 Lambda"]
@@ -134,7 +135,7 @@ flowchart LR
 
 邀請使用者（管理員）：
 
-1. 管理員在 Web 介面輸入電子郵件，API Lambda 以 Cognito `AdminCreateUser` 建立帳號，Cognito 寄出邀請信；已經有帳號但還沒完成首次登入的人會重寄邀請信（產生新的臨時密碼）。
+1. 管理員在管理後台的「邀請管理」輸入電子郵件，API Lambda 以 Cognito `AdminCreateUser` 建立帳號，Cognito 寄出邀請信；已經有帳號但還沒完成首次登入的人會重寄邀請信（產生新的臨時密碼）。
 2. Cognito 寄信前會呼叫自訂訊息 Lambda：它把邀請信換成附上登入網址的中文信件，並記錄今天寄出的信件數量（邀請信、驗證碼、忘記密碼的信都算在內）。
 3. Cognito 內建的寄信功能每個 AWS 帳號每天最多 50 封。寄信前先確認今天的額度，**額度用完時把其餘的邀請排到隔天（台灣時間零點）之後寄送**；排程 Lambda 每小時執行一次，依邀請的先後順序寄出到期的邀請，額度再次用完時其餘的繼續排程。
 4. Cognito 的額度何時重置沒有公開說明；若本地計數還有額度、Cognito 卻回報已用完，會在一小時後重試，直到寄出為止。
@@ -144,7 +145,7 @@ flowchart LR
 | 部署 | AWS SAM（`template.yaml`），以 Makefile + uv 依 `uv.lock` 建置 |
 | Lambda | Python 3.14、arm64（Graviton） |
 | 登入 | Cognito User Pool（Essentials 方案）邀請制：只有管理員能建立帳號；以密碼或 passkey 登入，最長維持 30 天 |
-| 邀請 | `admins` 群組的使用者可以在網頁的「邀請使用者」分頁邀請；一次最多 10 位；寄信額度用完時排到隔天自動寄送 |
+| 管理後台 | `admins` 群組的使用者可以使用：邀請管理（一次最多 10 位，寄信額度用完時排到隔天自動寄送）、使用者管理、用量總覽、憑證管理 |
 | 用量限制 | 每人每日 20 個下載工作（`Asia/Taipei` 零點重置，超過回應 `429`）；整個 API 另有每秒 5 次、瞬間 10 次的流量上限 |
 | 單次上限 | 每個工作最多 20 則推文 |
 | 保留期限 | zip 檔與工作紀錄保留 1 天；下載連結有效 1 小時（每次查詢會重新簽發） |
@@ -180,9 +181,9 @@ flowchart LR
    scripts/add-admin.sh you@example.com     # 加入 admins 群組
    ```
 
-   重新登入 Web 介面後，頁面上方會出現「下載」與「邀請使用者」兩個分頁。
+   重新登入 Web 介面後，頁首會出現「管理後台」。
 
-4. 之後在 Web 介面邀請使用者即可：邀請信會附上臨時密碼與登入網址。使用者首次登入時設定新密碼，之後可以按「新增 passkey」，改用 Face ID、Touch ID 等方式登入。臨時密碼 7 天內有效，過期時在邀請清單按「重新寄送」。
+4. 之後在管理後台的「邀請管理」邀請使用者即可：邀請信會附上臨時密碼與登入網址。使用者首次登入時設定新密碼，之後可以按「新增 passkey」，改用 Face ID、Touch ID 等方式登入。臨時密碼 7 天內有效，過期時在邀請清單按「重新寄送」。
 
 可在部署時覆寫的參數（`sam deploy --parameter-overrides`）：
 
@@ -207,7 +208,8 @@ flowchart LR
 `web/` 以 [LeoKit](https://github.com/leoho0722/LeoKit) 的 Web 實作組成，沒有打包工具，也沒有其他前端相依：
 
 - `web/vendor/leokit/`：LeoKit **v0.1.0**（目前最新版）的建置產物：`tokens.css`（語意 token）、`leokit.css`（`.lk-*` 元件樣式）、`leokit.iife.js`（`window.LeoKit` 元件工廠）。
-- 畫面全部由 LeoKit 元件組成：`AppBar`、`Tabs`、`Card`、`EmptyState`、`Tip`、`TextField`、`Checkbox`、`Button`、`Spinner`、`Badge`、`Progress`、`Banner`、`List`／`ListRow`。
+- 畫面全部由 LeoKit 元件組成：`AppBar`、`Card`、`EmptyState`、`Tip`、`TextField`、`Checkbox`、`Button`、`Spinner`、`Badge`、`Progress`、`Banner`、`List`／`ListRow`；管理後台另外使用 `Table`、`Chip`、`Tabs`、`Combobox`、`Dialog`。
+- 檔案：`auth.js`（登入）、`common.js`（API 呼叫、欄位、對話框等共用工具）、`admin.js`（管理後台）、`app.js`（下載頁、登入畫面與路由）。
 - 主題跟隨系統的淺色／深色設定；深色主題的卡片改用 flat（LeoKit Card 規範）。
 - 依 LeoKit 規範處理：欄位錯誤態（紅框加圖示加文字，焦點移到錯誤欄位）、狀態以圖示加文字的 `Badge` 表達、超過 1 秒才顯示進度條、畫面上只保留一個主要按鈕。
 
@@ -216,10 +218,18 @@ flowchart LR
 - 以 Authorization Code + PKCE（S256）導向 Cognito managed login（正體中文介面），`state` 與 code verifier 暫存在 `sessionStorage`，導回後立即從網址清除授權碼。
 - token 存在 `localStorage`：ID token 每小時到期，到期前以 refresh token 自動換新；refresh token 30 天後失效，需要重新登入。API 回 `401` 時會先換新 token 重試一次。
 - 登出時撤銷 refresh token、清除本機 token，並導向 Cognito 登出頁清除登入頁的 session。
-- 管理員（ID token 的 `cognito:groups` 含 `admins`）的頁面上方有「下載」與「邀請使用者」兩個分頁（LeoKit `Tabs`），下載分頁與一般使用者看到的主頁相同；一般使用者沒有分頁。
-  - 邀請分頁：輸入電子郵件寄出邀請、查看今天剩餘的寄信額度，以及最近的邀請與狀態（已寄出、排程中、已有帳號、失敗），已寄出或失敗的邀請可以「重新寄送」。
-  - 打開邀請分頁時才查詢邀請資料，每次打開都會重新整理；目前的分頁記在網址（`#invitations`），重新整理後停在同一個分頁。
-  - 是否為管理員由 API 依驗證過的 token 判斷，前端只用來決定是否顯示。
+管理後台（`admin.js`，網址 `#admin/<功能>`）：
+
+- 管理員（ID token 的 `cognito:groups` 含 `admins`）的頁首多一個「管理後台」；主頁與一般使用者看到的完全相同。一般使用者打開 `#admin` 仍然只會看到下載頁。
+- 版面：頁首標示「管理後台」並有「返回下載」；桌機是左側選單，手機改為內容上方的分頁。目前的功能記在網址，可以用瀏覽器的上一頁、重新整理後也停在同一個功能。
+- **邀請管理**：統計卡（今日寄信額度、已寄出、排程中、失敗）、依狀態篩選與依時間排序的表格；「新增邀請」開啟對話框。已寄出或失敗的邀請可以「重新寄送」。
+- **使用者管理**：統計卡、依電子郵件搜尋、所有帳號的狀態與角色；可停用／啟用帳號、設為或取消管理員（會先確認）。不能停用自己或取消自己的管理員身分。
+- **用量總覽**：今天的下載工作總數、活躍使用者、寄信額度，以及每位使用者的用量與使用比例。
+- **憑證管理**：
+  - X API Bearer Token：顯示是否已設定、末 4 碼與最後更新時間，可以更換（寫入 SSM SecureString）。Worker 每個工作都重新讀取，更換後立即生效。
+  - 使用者登入憑證：選擇使用者後，寄送重設密碼的驗證碼，或讓對方在所有裝置登出。passkey 只能由使用者本人登入後移除（Cognito 的限制）。
+- 對話框使用原生 `dialog`（焦點鎖、Esc 關閉交給瀏覽器），外觀沿用 LeoKit Dialog；破壞性操作的確認按鈕使用 destructive 樣式。
+- 是否為管理員由 API 依驗證過的 token 判斷，前端只用來決定是否顯示。
 - 因為 token 存在 `localStorage`，頁面以 Content-Security-Policy 限制只能載入本站的程式與樣式，並只允許連線到本站與 Cognito。
 
 `web/config.json` 由部署腳本產生、不進版控，格式見 `web/config.example.json`。
@@ -249,11 +259,19 @@ scripts/update-leokit.sh v0.2.0   # 省略參數則重新建置 VERSION 記錄�
 
 `GET /api/quota`：查詢今天的配額（不會扣除），格式同上方的 `quota`。
 
-`POST /api/invitations`（限 `admins` 群組，其他人回應 `403`）：邀請使用者，一次最多 10 位；電子郵件會轉成小寫並去除重複。每一位的 `status` 為 `sent`（已寄出）、`queued`（排程中，`send_after` 之後寄出）、`exists`（已經完成註冊）或 `failed`（無法寄出，原因在 `error`）。
+管理後台 API（`/api/admin/*`，限 `admins` 群組，其他人回應 `403`）：
 
-```json
-{"emails": ["friend@example.com"]}
-```
+| 方法與路徑 | 說明 |
+| --- | --- |
+| `GET /api/admin/invitations` | 最近的邀請（新的在前）與今天的寄信額度 |
+| `POST /api/admin/invitations` | 邀請使用者，body 為 `{"emails": [...]}`；一次最多 10 位，電子郵件轉成小寫並去除重複 |
+| `GET /api/admin/users` | 所有使用者（電子郵件、帳號狀態、是否啟用、是否為管理員） |
+| `POST /api/admin/users/{user_id}/actions` | 對使用者執行操作，body 為 `{"action": "..."}`：`disable`、`enable`、`grant_admin`、`revoke_admin`、`reset_password`、`sign_out` |
+| `GET /api/admin/usage` | 今天每位使用者的下載工作數量與寄信額度 |
+| `GET /api/admin/credentials/x-api` | X API Bearer Token 的狀態（只含末 4 碼） |
+| `PUT /api/admin/credentials/x-api` | 更換 token，body 為 `{"token": "..."}` |
+
+邀請結果中每一位的 `status` 為 `sent`（已寄出）、`queued`（排程中，`send_after` 之後寄出）、`exists`（已經完成註冊）或 `failed`（無法寄出，原因在 `error`）：
 
 ```json
 {
@@ -263,8 +281,6 @@ scripts/update-leokit.sh v0.2.0   # 省略參數則重新建置 VERSION 記錄�
   "email_quota": {"limit": 50, "used": 50, "remaining": 0, "resets_at": "2026-09-28T00:00:00+08:00"}
 }
 ```
-
-`GET /api/invitations`（限 `admins` 群組）：列出最近的邀請（新的在前）與今天的寄信額度，格式同上。
 
 `GET /api/jobs/{job_id}`：查詢自己的工作（別人的工作一律回應 `404`）。`status` 為 `pending`、`running`、`succeeded` 或 `failed`；成功時附上 `download_url` 與 `download_expires_at`。
 
@@ -335,6 +351,10 @@ fields @timestamp, level_label, logger, message
 | `cli.py` | 第一版 Typer CLI |
 | `logger.py` | XMDLogger：正體中文 log，terminal 文字／CloudWatch JSON |
 | `serverless/api.py` | 第二版 API Lambda：確認登入身分、建立／查詢工作、查詢配額 |
+| `serverless/apigw.py` | API Gateway 請求與回應的共用工具（JSON、錯誤、claims） |
+| `serverless/admin_api.py` | 管理後台 API（限 `admins` 群組） |
+| `serverless/users.py` | Cognito 使用者管理：列出帳號、停用／啟用、管理員、重設密碼、登出所有裝置 |
+| `serverless/credentials.py` | X API Bearer Token 的狀態與更換（SSM SecureString） |
 | `serverless/worker.py` | 第二版 Worker Lambda：下載、打包 zip、上傳 S3 |
 | `serverless/jobs.py` | 下載工作模型與 DynamoDB 儲存庫 |
 | `serverless/usage.py` | 每人每日配額（DynamoDB 條件式計數）與 Cognito 的每日寄信額度 |
@@ -351,6 +371,7 @@ fields @timestamp, level_label, logger, message
 - **Bearer Token 不外洩**：Provider 與下載器共用同一個 `httpx.AsyncClient`，但 Token 只加在 X API 請求上，不會送到媒體 CDN。
 - **個別失敗不中斷整批**：找不到的推文、下載失敗的檔案會列在報告中；只有認證失敗、速率限制等影響整批的錯誤才會中止。
 - **配額不會超用**：每日配額以 DynamoDB 的條件式更新計數，同時送出的請求也不會超過上限；工作無法啟動時退回配額。
+- **不會把自己鎖在後台外**：管理員不能停用自己或取消自己的管理員身分；Bearer Token 只回傳末 4 碼，也不會寫進 log。
 - **邀請不會因寄信額度而遺失**：額度用完時邀請會保存在 DynamoDB 並排程寄送；自訂訊息 Lambda 的任何錯誤都只記錄 log，不會讓 Cognito 的寄信（例如忘記密碼）失敗。
 - **Worker 不重複執行**：以 DynamoDB 條件式更新確保同一工作只處理一次，並關閉 Lambda 非同步呼叫的自動重試，避免重複消耗 X API 額度。
 

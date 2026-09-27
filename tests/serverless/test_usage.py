@@ -211,3 +211,25 @@ def test_email_budget_is_separate_from_job_quota(
     assert usage.current(USER).used == 0
     usage.consume(USER)
     assert budget.status().used == 1
+
+
+def test_today_usage_lists_job_counts(
+    usage: UsageRepository, budget: EmailBudget, clock: FakeClock
+) -> None:
+    usage.consume(USER)
+    usage.consume(USER)
+    usage.consume(OTHER_USER)
+    usage.refund(OTHER_USER)
+    budget.record()
+    # 昨天的紀錄不算在今天。
+    clock.now = NOW - timedelta(days=1)
+    usage.consume("yesterday-user")
+    clock.now = NOW
+
+    today = usage.today()
+
+    assert today.day == "2026-09-27"
+    assert today.resets_at == RESETS_AT
+    assert today.limit == usage.limit == 2
+    # 退回後為 0 的人與寄信數量都不列出。
+    assert today.counts == {USER: 2}

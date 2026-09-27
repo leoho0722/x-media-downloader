@@ -11,6 +11,7 @@ from botocore.config import Config
 from x_media_downloader.logger import configure_logging
 from x_media_downloader.serverless.archive import ArchiveStore
 from x_media_downloader.serverless.config import ServerlessSettings
+from x_media_downloader.serverless.credentials import BearerTokenStore
 from x_media_downloader.serverless.invitations import (
     CognitoInviter,
     InvitationRepository,
@@ -18,6 +19,7 @@ from x_media_downloader.serverless.invitations import (
 )
 from x_media_downloader.serverless.jobs import JobRepository
 from x_media_downloader.serverless.usage import EmailBudget, UsageRepository
+from x_media_downloader.serverless.users import UserDirectory
 
 S3_CONFIG = Config(
     signature_version="s3v4", s3={"addressing_style": "virtual"}
@@ -87,6 +89,31 @@ def invitation_service() -> InvitationService:
 
 
 @cache
+def user_directory() -> UserDirectory:
+    """回傳 Cognito 使用者目錄（管理後台）。"""
+    config = settings()
+    if not config.user_pool_id:
+        raise RuntimeError("未設定 XMD_USER_POOL_ID")
+    return UserDirectory(
+        cognito_client(), config.user_pool_id, budget=email_budget()
+    )
+
+
+@cache
+def bearer_token_store() -> BearerTokenStore:
+    """回傳 X API Bearer Token 的存放區（管理後台）。"""
+    return BearerTokenStore(
+        ssm_client(), settings().x_api_bearer_token_parameter
+    )
+
+
+@cache
+def ssm_client() -> Any:
+    """回傳 SSM client。"""
+    return boto3.client("ssm")
+
+
+@cache
 def cognito_client() -> Any:
     """回傳 Cognito User Pool 的 client。"""
     return boto3.client("cognito-idp")
@@ -98,7 +125,7 @@ def web_url() -> str:
     name = settings().web_url_parameter
     if not name:
         raise RuntimeError("未設定 XMD_WEB_URL_PARAMETER")
-    response = boto3.client("ssm").get_parameter(Name=name)
+    response = ssm_client().get_parameter(Name=name)
     url: str = response["Parameter"]["Value"]
     return url
 
@@ -117,10 +144,12 @@ def lambda_client() -> Any:
     return boto3.client("lambda")
 
 
-@cache
 def bearer_token() -> str:
-    """從 SSM Parameter Store 讀取 X API Bearer Token（SecureString）。"""
-    response = boto3.client("ssm").get_parameter(
+    """從 SSM Parameter Store 讀取 X API Bearer Token（SecureString）。
+
+    不快取：每個下載工作都重新讀取，管理員在後台更換 token 後立即生效。
+    """
+    response = ssm_client().get_parameter(
         Name=settings().x_api_bearer_token_parameter, WithDecryption=True
     )
     token: str = response["Parameter"]["Value"]
@@ -136,10 +165,12 @@ def reset() -> None:
         usage_repository,
         email_budget,
         invitation_service,
+        user_directory,
+        bearer_token_store,
+        ssm_client,
         cognito_client,
         web_url,
         archive_store,
         lambda_client,
-        bearer_token,
     ):
         factory.cache_clear()

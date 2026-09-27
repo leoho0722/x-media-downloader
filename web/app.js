@@ -1,7 +1,8 @@
 "use strict";
 
-/** LeoKit 的元件工廠，由 vendor/leokit/leokit.iife.js 掛在 window 上。 */
-const LK = window.LeoKit;
+/*
+ * 下載頁、登入畫面與路由。共用工具在 common.js，管理後台在 admin.js。
+ */
 
 /** 建立與查詢下載工作的 API 路徑（經 CloudFront 轉送到 API Gateway）。 */
 const JOBS_API = "/api/jobs";
@@ -9,23 +10,11 @@ const JOBS_API = "/api/jobs";
 /** 查詢今天剩餘配額的 API 路徑。 */
 const QUOTA_API = "/api/quota";
 
-/** 邀請使用者的 API 路徑（限管理員）。 */
-const INVITATIONS_API = "/api/invitations";
-
-/** 每次最多邀請的人數，需與後端設定一致。 */
-const MAX_INVITES = 10;
-
-/** 電子郵件的基本格式；詳細驗證交給伺服器與 Cognito。 */
-const EMAIL_PATTERN = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
-
 /** 登入、登出後導回的網址；需與 Cognito app client 的 callback URL 一致。 */
 const REDIRECT_URI = `${window.location.origin}/`;
 
-/** 管理員的分頁；`hash` 是網址上對應的片段，重新整理後停在同一個分頁。 */
-const TABS = [
-  { value: "download", label: "下載", hash: "" },
-  { value: "invitations", label: "邀請使用者", hash: "#invitations" },
-];
+/** 管理後台的網址片段：`#admin` 或 `#admin/<功能>`。 */
+const ADMIN_ROUTE = /^#admin(?:\/([a-z-]+))?$/;
 
 /** 在 localStorage 記錄「不再顯示 passkey 提示」時使用的鍵。 */
 const PASSKEY_TIP_STORAGE_KEY = "xmd.passkeyTipDismissed";
@@ -53,229 +42,6 @@ const STATUS_BADGES = {
   failed: { label: "失敗", tone: "danger", icon: "alert" },
 };
 
-/** 各種邀請狀態對應的 Badge。 */
-const INVITATION_BADGES = {
-  sent: { label: "已寄出", tone: "success", icon: "check" },
-  queued: { label: "排程中", tone: "warning", icon: "clock" },
-  exists: { label: "已有帳號", tone: "neutral", icon: "user" },
-  failed: { label: "失敗", tone: "danger", icon: "alert" },
-};
-
-/** 追蹤系統深色模式的媒體查詢；主題一律跟隨系統，不另做切換器。 */
-const darkScheme = window.matchMedia("(prefers-color-scheme: dark)");
-
-/** 顯示時間用的格式（24 小時制，到分鐘）。 */
-const timeFormat = new Intl.DateTimeFormat("zh-TW", {
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
-
-/** 顯示日期與時間用的格式（例如配額重置、排程寄送的時間）。 */
-const dateTimeFormat = new Intl.DateTimeFormat("zh-TW", {
-  month: "numeric",
-  day: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
-
-/**
- * 登入狀態；頁面初始化後才會有值。
- * @type {null | CognitoAuth}
- */
-let auth = null;
-
-/** API 回應錯誤。 */
-class ApiError extends Error {
-  /**
-   * @param {number} status HTTP 狀態碼。
-   * @param {string} message 伺服器回傳或依狀態碼產生的錯誤訊息。
-   * @param {any} [data] 回應的 JSON 內容。
-   */
-  constructor(status, message, data) {
-    super(message);
-    /** HTTP 狀態碼。 */
-    this.status = status;
-    /** 伺服器指出的無效推文網址。 */
-    this.invalid = Array.isArray(data?.invalid) ? data.invalid : [];
-    /** 每日配額用完時，伺服器回傳的配額狀態。 */
-    this.quota = data?.quota ?? null;
-  }
-}
-
-/**
- * 可重建的 LeoKit 文字欄位。
- *
- * LeoKit 的 TextField 是無狀態的工廠，錯誤狀態改變時以同樣的設定重建，
- * 並保留使用者已輸入的內容與焦點。
- */
-class FieldSlot {
-  /**
-   * @param {object} options 傳給 `LeoKit.TextField` 的設定（需含 `id`）。
-   */
-  constructor(options) {
-    /** 建立欄位的固定設定。 */
-    this.options = options;
-    /** 目前的錯誤訊息；沒有錯誤時為空字串。 */
-    this.error = "";
-    /** 目前掛在畫面上的欄位元素。 */
-    this.element = LK.TextField(options);
-  }
-
-  /** 欄位內的輸入元素。 */
-  get input() {
-    return this.element.querySelector(".lk-input");
-  }
-
-  /** 使用者輸入的內容。 */
-  get value() {
-    return this.input.value;
-  }
-
-  /**
-   * 顯示或清除錯誤訊息。
-   * @param {string} error 錯誤訊息；空字串代表清除。
-   */
-  setError(error) {
-    if (error === this.error) {
-      return;
-    }
-    const hadFocus = document.activeElement === this.input;
-    const next = LK.TextField({
-      ...this.options,
-      value: this.value,
-      error: error || undefined,
-    });
-    this.element.replaceWith(next);
-    this.element = next;
-    this.error = error;
-    if (hadFocus) {
-      this.input.focus();
-    }
-  }
-}
-
-/**
- * 把輸入內容拆成清單（每行一個，忽略空行）。
- * @param {string} text 使用者輸入的內容。
- * @returns {string[]}
- */
-function parseLines(text) {
-  return text
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean);
-}
-
-/**
- * 依 HTTP 狀態碼與回應內容產生錯誤訊息。
- * @param {number} status HTTP 狀態碼。
- * @param {any} data 回應的 JSON 內容。
- * @returns {string}
- */
-function errorMessage(status, data) {
-  if (typeof data?.message === "string" && data.message) {
-    return data.message;
-  }
-  if (status === 403) {
-    return "伺服器拒絕這個請求，請重新整理頁面後再試。";
-  }
-  if (status === 429) {
-    return "請求太頻繁，請稍後再試。";
-  }
-  return `伺服器發生錯誤（HTTP ${status}），請稍後再試。`;
-}
-
-/**
- * 帶著 ID token 呼叫 API 並回傳 JSON 內容。
- *
- * 收到 401 時先換新 token 再重試一次；仍然 401 表示登入已失效。
- * @param {string} method HTTP 方法。
- * @param {string} path API 路徑。
- * @param {object} [body] 請求內容。
- * @returns {Promise<any>}
- */
-async function callApi(method, path, body) {
-  const send = async () =>
-    fetch(path, {
-      method,
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: await auth.idToken(),
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      cache: "no-store",
-    });
-  let response;
-  try {
-    response = await send();
-    if (response.status === 401) {
-      await auth.refresh();
-      response = await send();
-    }
-  } catch (error) {
-    if (error instanceof AuthError) {
-      throw error;
-    }
-    throw new ApiError(0, "無法連線到伺服器，請檢查網路後再試一次。");
-  }
-  if (response.status === 401) {
-    auth.clear();
-    throw new AuthError("登入已過期，請重新登入。", { expired: true });
-  }
-  let data = null;
-  try {
-    data = await response.json();
-  } catch {
-    // 回應不是 JSON（例如 CloudFront 錯誤頁），交由狀態碼判斷。
-  }
-  if (!response.ok) {
-    throw new ApiError(
-      response.status,
-      errorMessage(response.status, data),
-      data,
-    );
-  }
-  return data;
-}
-
-/**
- * 等待指定毫秒數。
- * @param {number} ms 毫秒數。
- * @returns {Promise<void>}
- */
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/**
- * 確保文字以全形句號結尾，方便把後端訊息放進 Banner。
- * @param {string} text 原始文字。
- * @returns {string}
- */
-function sentence(text) {
-  return /[。！？]$/.test(text) ? text : `${text}。`;
-}
-
-/**
- * 建立一個 `h2` 區塊標題與說明。
- * @param {string} title 標題。
- * @param {string} [subtitle] 說明文字。
- * @returns {HTMLElement[]}
- */
-function sectionHeading(title, subtitle) {
-  const heading = [
-    LK.h("h2", { class: "section-title title-3", text: title }),
-  ];
-  if (subtitle) {
-    heading.push(
-      LK.h("p", { class: "section-sub callout", text: subtitle }),
-    );
-  }
-  return heading;
-}
-
 /** 頁面上的元件與狀態。 */
 const ui = {
   /** 推文網址欄位。 */
@@ -298,26 +64,6 @@ const ui = {
   formBanner: LK.h("div", { class: "form-banner" }),
   /** 今天剩餘配額的說明。 */
   quota: LK.h("span", { id: "quota", class: "quota footnote tabular" }),
-  /** 邀請使用者的電子郵件欄位（限管理員）。 */
-  inviteEmails: new FieldSlot({
-    id: "invite-emails",
-    label: "電子郵件",
-    multiline: true,
-    placeholder: "例：friend@example.com",
-    help: `每行一個電子郵件，一次最多 ${MAX_INVITES} 位。`,
-  }),
-  /** 寄出邀請的按鈕；邀請分頁中唯一的主要按鈕。 */
-  inviteSubmit: LK.Button({ label: "寄出邀請", type: "submit" }),
-  /** 邀請結果提示（Banner）的位置。 */
-  inviteBanner: LK.h("div", { class: "form-banner" }),
-  /** 今天剩餘寄信額度的說明。 */
-  emailQuota: LK.h("span", { id: "email-quota", class: "quota footnote tabular" }),
-  /** 最近邀請清單的位置。 */
-  invitationList: LK.h("div", { id: "invitations", class: "lk-stack" }),
-  /** 頁首的位置；登入狀態改變時重建。 */
-  appBar: LK.h("div"),
-  /** 主要內容的位置；依登入狀態切換。 */
-  main: LK.h("main", { class: "page lk-stack lk-stack--loose" }),
   /** 下載工作卡片。 */
   jobCard: null,
   /** 工作狀態 Badge 的位置。 */
@@ -328,30 +74,11 @@ const ui = {
   jobProgress: LK.h("div", { class: "job-progress" }),
   /** 下載結果的位置。 */
   jobResult: LK.h("div", { class: "job-result lk-stack" }),
-  /** 只給螢幕閱讀器的狀態播報區。 */
-  announcer: LK.h("p", {
-    class: "visually-hidden",
-    role: "status",
-    "aria-live": "polite",
-  }),
-  /** 各分頁的內容區，依分頁的 `value` 對應；一般使用者沒有分頁。 */
-  panels: {},
-  /** 所有卡片，用來依主題切換陰影。 */
-  cards: [],
+  /** 下載頁的內容；第一次顯示時建立，之後切換畫面也保留輸入與進度。 */
+  view: null,
   /** 延遲顯示進度條的計時器。 */
   progressTimer: 0,
 };
-
-/**
- * 依系統主題設定 LeoKit 的主題；深色主題的卡片不用陰影（LeoKit Card 規範）。
- */
-function applyTheme() {
-  const theme = darkScheme.matches ? "dark" : "light";
-  LK.setTheme(theme);
-  for (const card of ui.cards) {
-    card.classList.toggle("lk-card--flat", theme === "dark");
-  }
-}
 
 /**
  * 在表單下方顯示提示；傳入 `null` 則清除。
@@ -359,16 +86,7 @@ function applyTheme() {
  *   提示內容。
  */
 function showFormBanner(banner) {
-  if (banner === null) {
-    ui.formBanner.replaceChildren();
-    return;
-  }
-  ui.formBanner.replaceChildren(
-    LK.Banner({
-      ...banner,
-      icon: banner.tone === "danger" ? "alert" : "info",
-    }),
-  );
+  showBanner(ui.formBanner, banner);
 }
 
 /**
@@ -382,32 +100,13 @@ function setBusy(busy) {
   setButtonBusy(ui.submit, busy, "開始下載");
 }
 
-/**
- * 切換按鈕的載入狀態（見 {@link setBusy}）。
- * @param {HTMLButtonElement} button 要切換的按鈕。
- * @param {boolean} busy 是否處理中。
- * @param {string} label 結束後恢復的按鈕文字。
- */
-function setButtonBusy(button, busy, label) {
-  if (busy) {
-    button.style.width = `${button.offsetWidth}px`;
-    button.setAttribute("aria-busy", "true");
-    button.setAttribute("aria-label", "處理中");
-    button.replaceChildren(LK.Spinner({ ariaLabel: "處理中" }));
-    return;
-  }
-  button.style.removeProperty("width");
-  button.removeAttribute("aria-busy");
-  button.removeAttribute("aria-label");
-  button.replaceChildren(label);
-}
 
 /**
  * 回傳是否有下載工作正在進行。
  * @returns {boolean}
  */
 function isBusy() {
-  return ui.submit.getAttribute("aria-busy") === "true";
+  return isButtonBusy(ui.submit);
 }
 
 /**
@@ -613,7 +312,7 @@ function renderJob(job) {
   const finished = job.status === "succeeded" || job.status === "failed";
   if (!finished) {
     if (previous !== job.status) {
-      ui.announcer.textContent = `下載工作${badge.label}`;
+      shell.announcer.textContent = `下載工作${badge.label}`;
     }
     return;
   }
@@ -639,7 +338,7 @@ function renderJob(job) {
   }
   ui.jobResult.replaceChildren(...nodes);
   setSubmitPrimary(job.status !== "succeeded");
-  ui.announcer.textContent =
+  shell.announcer.textContent =
     job.status === "succeeded"
       ? `下載工作已完成，已打包 ${job.saved} 個檔案。`
       : "下載工作失敗。";
@@ -701,11 +400,7 @@ function showError(error, jobCreated) {
   }
   const tone =
     error instanceof ApiError && error.status === 429 ? "warning" : "danger";
-  const message =
-    error instanceof Error && error.message
-      ? error.message
-      : "發生未預期的錯誤，請稍後再試。";
-  showFormBanner({ tone, message: sentence(message) });
+  showFormBanner({ tone, message: describeError(error) });
 }
 
 /**
@@ -745,346 +440,13 @@ async function handleSubmit(event) {
 }
 
 /**
- * 在邀請卡片中顯示提示；傳入 `null` 則清除。
- * @param {null | {tone: string, message: string}} banner 提示內容。
- */
-function showInviteBanner(banner) {
-  if (banner === null) {
-    ui.inviteBanner.replaceChildren();
-    return;
-  }
-  const icons = { success: "check", danger: "alert", warning: "alert" };
-  ui.inviteBanner.replaceChildren(
-    LK.Banner({ ...banner, icon: icons[banner.tone] ?? "info" }),
-  );
-}
-
-/**
- * 顯示今天剩餘的寄信額度。
- * @param {any} quota API 回傳的額度狀態；無法取得時為 `null`。
- */
-function renderEmailQuota(quota) {
-  if (!quota || !Number.isFinite(quota.remaining)) {
-    ui.emailQuota.textContent = "";
-    return;
-  }
-  if (quota.remaining > 0) {
-    ui.emailQuota.textContent = `今天還可以寄出 ${quota.remaining} 封信`;
-    return;
-  }
-  const resetsAt = new Date(quota.resets_at);
-  ui.emailQuota.textContent = Number.isNaN(resetsAt.getTime())
-    ? "今天的寄信額度已用完"
-    : `今天的寄信額度已用完，${dateTimeFormat.format(resetsAt)} 重置`;
-}
-
-/**
- * 把 ISO 8601 時間轉成顯示用的文字。
- * @param {string | null} value 時間字串。
- * @returns {string}
- */
-function formatTime(value) {
-  const time = new Date(value ?? "");
-  return Number.isNaN(time.getTime()) ? "" : dateTimeFormat.format(time);
-}
-
-/**
- * 產生邀請狀態的說明文字。
- * @param {any} invitation API 回傳的邀請。
- * @returns {string}
- */
-function invitationSubtitle(invitation) {
-  switch (invitation.status) {
-    case "sent":
-      return `${formatTime(invitation.sent_at)} 寄出`;
-    case "queued":
-      return invitation.error
-        ? `${sentence(invitation.error)}${formatTime(invitation.send_after)} 後重試`
-        : `今天的寄信額度已用完，${formatTime(invitation.send_after)} 後自動寄出`;
-    case "exists":
-      return "已經完成註冊，不需要邀請";
-    default:
-      return invitation.error ?? "無法寄出邀請";
-  }
-}
-
-/**
- * 顯示最近的邀請清單。
- * @param {any[]} invitations API 回傳的邀請（新的在前）。
- */
-function renderInvitations(invitations) {
-  if (!invitations.length) {
-    ui.invitationList.replaceChildren();
-    return;
-  }
-  const rows = invitations.map((invitation) => {
-    const trailing = [
-      LK.Badge(INVITATION_BADGES[invitation.status] ?? INVITATION_BADGES.failed),
-    ];
-    // 已寄出的可重寄（例如臨時密碼過期）；失敗的可再試一次。
-    if (invitation.status === "sent" || invitation.status === "failed") {
-      trailing.push(
-        LK.Button({
-          label: "重新寄送",
-          variant: "plain",
-          size: "sm",
-          ariaLabel: `重新寄送邀請給 ${invitation.email}`,
-          onClick: () => sendInvitations([invitation.email], false),
-        }),
-      );
-    }
-    return LK.ListRow({
-      title: invitation.email,
-      subtitle: invitationSubtitle(invitation),
-      trailing: LK.h("span", { class: "invite-trail" }, trailing),
-    });
-  });
-  ui.invitationList.replaceChildren(
-    LK.h("h3", { class: "section-title subhead", text: "最近的邀請" }),
-    LK.List({ children: rows }),
-  );
-}
-
-/**
- * 摘要一次邀請的結果。
- * @param {any[]} invitations API 回傳的邀請結果。
- * @returns {{tone: string, message: string}}
- */
-function inviteSummary(invitations) {
-  const count = (status) =>
-    invitations.filter((invitation) => invitation.status === status);
-  const sent = count("sent");
-  const queued = count("queued");
-  const exists = count("exists");
-  const failed = count("failed");
-  const parts = [];
-  if (sent.length) {
-    parts.push(`已寄出 ${sent.length} 封邀請`);
-  }
-  if (queued.length) {
-    const first = queued
-      .map((invitation) => invitation.send_after)
-      .filter(Boolean)
-      .sort()[0];
-    parts.push(
-      first
-        ? `${queued.length} 封暫時無法寄出，將於 ${formatTime(first)} 後自動寄出`
-        : `${queued.length} 封暫時無法寄出，稍後會自動寄出`,
-    );
-  }
-  if (exists.length) {
-    parts.push(`${exists.length} 位已經有帳號`);
-  }
-  if (failed.length) {
-    parts.push(`${failed.length} 封無法寄出，原因列在下方`);
-  }
-  let tone = "success";
-  if (failed.length) {
-    tone = "danger";
-  } else if (queued.length) {
-    tone = "warning";
-  } else if (!sent.length) {
-    tone = "info";
-  }
-  return { tone, message: `${parts.join("；")}。` };
-}
-
-/**
- * 顯示邀請相關的錯誤；登入失效時回到登入畫面。
- * @param {unknown} error 發生的錯誤。
- */
-function showInviteError(error) {
-  if (error instanceof AuthError && error.expired) {
-    showSignedOut(error.message);
-    return;
-  }
-  if (error instanceof ApiError && error.status === 400) {
-    ui.inviteEmails.setError(sentence(error.message));
-    ui.inviteEmails.input.focus();
-    return;
-  }
-  const message =
-    error instanceof Error && error.message
-      ? error.message
-      : "發生未預期的錯誤，請稍後再試。";
-  const tone =
-    error instanceof ApiError && error.status === 429 ? "warning" : "danger";
-  showInviteBanner({ tone, message: sentence(message) });
-}
-
-/** 向伺服器查詢最近的邀請與寄信額度。 */
-async function refreshInvitations() {
-  try {
-    const data = await callApi("GET", INVITATIONS_API);
-    renderEmailQuota(data.email_quota);
-    renderInvitations(Array.isArray(data.invitations) ? data.invitations : []);
-  } catch (error) {
-    showInviteError(error);
-  }
-}
-
-/**
- * 寄出邀請，並更新結果與清單。
- * @param {string[]} emails 要邀請的電子郵件。
- * @param {boolean} fromForm 是否由表單送出；成功後清空欄位。
- */
-async function sendInvitations(emails, fromForm) {
-  const button = ui.inviteSubmit;
-  if (button.getAttribute("aria-busy") === "true") {
-    return;
-  }
-  showInviteBanner(null);
-  setButtonBusy(button, true, "寄出邀請");
-  try {
-    const data = await callApi("POST", INVITATIONS_API, { emails });
-    const invitations = Array.isArray(data.invitations) ? data.invitations : [];
-    const summary = inviteSummary(invitations);
-    renderEmailQuota(data.email_quota);
-    showInviteBanner(summary);
-    ui.announcer.textContent = summary.message;
-    if (fromForm) {
-      ui.inviteEmails.input.value = "";
-    }
-    await refreshInvitations();
-  } catch (error) {
-    showInviteError(error);
-  } finally {
-    setButtonBusy(button, false, "寄出邀請");
-  }
-}
-
-/**
- * 驗證邀請表單，有錯誤時在欄位上顯示。
- * @returns {null | string[]} 去除重複後的電子郵件（小寫）。
- */
-function validateInvites() {
-  const emails = [
-    ...new Set(parseLines(ui.inviteEmails.value).map((e) => e.toLowerCase())),
-  ];
-  const invalid = emails.filter((email) => !EMAIL_PATTERN.test(email));
-  let error = "";
-  if (emails.length === 0) {
-    error = "還沒有輸入電子郵件，請至少輸入一個。";
-  } else if (invalid.length) {
-    error = `這些不是有效的電子郵件：${invalid.join("、")}。`;
-  } else if (emails.length > MAX_INVITES) {
-    error = `一次最多邀請 ${MAX_INVITES} 位，請分批寄出。`;
-  }
-  ui.inviteEmails.setError(error);
-  if (error) {
-    ui.inviteEmails.input.focus();
-    return null;
-  }
-  return emails;
-}
-
-/**
- * 送出邀請表單。
- * @param {SubmitEvent} event 表單送出事件。
- */
-async function handleInviteSubmit(event) {
-  event.preventDefault();
-  const emails = validateInvites();
-  if (emails !== null) {
-    await sendInvitations(emails, true);
-  }
-}
-
-/**
- * 建立管理員「邀請使用者」分頁中的卡片。
- * @returns {HTMLElement}
- */
-function invitationCard() {
-  ui.inviteSubmit.id = "invite-submit";
-  const form = LK.h("form", { id: "invite-form", class: "lk-stack", novalidate: true }, [
-    ...sectionHeading(
-      "新增邀請",
-      "邀請信會附上臨時密碼與登入網址；今天的寄信額度用完時，其餘的會排到隔天自動寄出。",
-    ),
-    ui.inviteEmails.element,
-    ui.inviteBanner,
-    LK.h("div", { class: "lk-card__foot" }, [
-      ui.emailQuota,
-      LK.h("span", { class: "lk-spacer" }),
-      ui.inviteSubmit,
-    ]),
-  ]);
-  form.addEventListener("submit", handleInviteSubmit);
-  const card = LK.Card({ class: "lk-stack", children: [form, ui.invitationList] });
-  card.id = "invite-card";
-  return card;
-}
-
-/**
- * 顯示指定的分頁，並把分頁記在網址上。
- * @param {string} value 分頁的 `value`。
- */
-function selectTab(value) {
-  const tab = TABS.find((item) => item.value === value) ?? TABS[0];
-  for (const [name, panel] of Object.entries(ui.panels)) {
-    panel.hidden = name !== tab.value;
-  }
-  const url = new URL(window.location.href);
-  url.hash = tab.hash;
-  window.history.replaceState(null, "", url.hash ? url : url.pathname);
-  if (tab.value === "invitations") {
-    // 打開時才查詢，而且每次都重新整理：排程寄出的邀請狀態會隨時間改變。
-    refreshInvitations();
-  }
-}
-
-/**
- * 建立管理員的分頁列，並讓分頁與內容區互相標示（無障礙）。
- * @param {string} current 目前的分頁。
- * @returns {HTMLElement}
- */
-function buildTabs(current) {
-  const tabs = LK.Tabs({
-    items: TABS.map(({ value, label }) => ({ value, label })),
-    value: current,
-    fill: true,
-    ariaLabel: "功能",
-    onChange: selectTab,
-  });
-  tabs.id = "tabs";
-  for (const button of tabs.querySelectorAll("[role=tab]")) {
-    const value = button.dataset.value;
-    button.id = `tab-${value}`;
-    button.setAttribute("aria-controls", `panel-${value}`);
-    ui.panels[value].setAttribute("aria-labelledby", button.id);
-  }
-  return tabs;
-}
-
-/**
- * 重建頁首：登入後顯示使用者與登出按鈕。
- * @param {string | null} email 登入使用者的電子郵件；未登入時為 `null`。
- */
-function renderAppBar(email) {
-  const actions = [];
-  if (email !== null) {
-    actions.push(
-      LK.h("span", { id: "account", class: "account footnote", text: email }),
-      LK.Button({
-        label: "登出",
-        variant: "plain",
-        size: "sm",
-        onClick: () => auth.signOut(),
-      }),
-    );
-  }
-  const bar = LK.AppBar({ title: "X 媒體下載器", class: "page-bar", actions });
-  ui.appBar.replaceWith(bar);
-  ui.appBar = bar;
-}
-
-/**
  * 顯示載入中的畫面。
  * @param {string} message 說明文字。
  */
 function showLoading(message) {
-  renderAppBar(null);
-  ui.main.replaceChildren(
+  renderAppBar({});
+  shell.main.className = "page lk-stack lk-stack--loose";
+  shell.main.replaceChildren(
     LK.h("div", { class: "page-loading" }, [
       LK.Spinner({ ariaLabel: message }),
       LK.h("p", { class: "callout", text: message }),
@@ -1097,8 +459,9 @@ function showLoading(message) {
  * @param {string} message 錯誤訊息。
  */
 function showUnavailable(message) {
-  renderAppBar(null);
-  ui.main.replaceChildren(
+  renderAppBar({});
+  shell.main.className = "page lk-stack lk-stack--loose";
+  shell.main.replaceChildren(
     LK.Banner({ tone: "danger", icon: "alert", title: "無法使用", message }),
   );
 }
@@ -1108,7 +471,9 @@ function showUnavailable(message) {
  * @param {string} [message] 顯示在登入卡片上方的提示，例如登入已過期。
  */
 function showSignedOut(message) {
-  renderAppBar(null);
+  renderAppBar({});
+  document.title = "X 媒體下載器";
+  shell.main.className = "page lk-stack lk-stack--loose";
   const signIn = LK.Button({
     label: "登入",
     onClick: async () => {
@@ -1130,14 +495,13 @@ function showSignedOut(message) {
       }),
     ],
   });
-  ui.cards = [card];
   const children = [];
   if (message) {
     children.push(
       LK.Banner({ tone: "warning", icon: "info", message: sentence(message) }),
     );
   }
-  ui.main.replaceChildren(...children, card);
+  shell.main.replaceChildren(...children, card);
   applyTheme();
 }
 
@@ -1176,9 +540,11 @@ function passkeyTip() {
   return tip;
 }
 
-/** 顯示下載畫面，並查詢今天剩餘的配額。 */
-function showSignedIn() {
-  renderAppBar(auth.email);
+/**
+ * 建立下載頁的內容（只建立一次）。
+ * @returns {HTMLElement}
+ */
+function buildDownloadView() {
   ui.includeQuoted.id = "include-quoted";
   ui.submit.id = "submit";
 
@@ -1195,7 +561,6 @@ function showSignedIn() {
   ]);
   form.addEventListener("submit", handleSubmit);
 
-  const formCard = LK.Card({ children: [form] });
   ui.jobCard = LK.Card({
     class: "lk-stack",
     children: [
@@ -1211,7 +576,6 @@ function showSignedIn() {
   });
   ui.jobCard.id = "job";
   ui.jobCard.hidden = true;
-  ui.cards = [formCard, ui.jobCard];
 
   const addPasskey = LK.Button({
     label: "新增 passkey",
@@ -1220,16 +584,16 @@ function showSignedIn() {
     onClick: () => window.location.assign(auth.passkeyUrl),
   });
   addPasskey.id = "add-passkey";
-  const downloadPanel = LK.h(
+  return LK.h(
     "section",
-    { id: "panel-download", class: "lk-stack lk-stack--loose" },
+    { id: "download", class: "lk-stack lk-stack--loose" },
     [
       LK.h("p", {
         class: "page-intro callout",
         text: "照片以原始尺寸下載，影片選擇最高位元率的版本，完成後打包成一個 zip 檔。",
       }),
       passkeyTip(),
-      formCard,
+      LK.Card({ children: [form] }),
       ui.jobCard,
       LK.h("div", { class: "page-note" }, [
         LK.h("p", {
@@ -1240,43 +604,62 @@ function showSignedIn() {
       ]),
     ].filter(Boolean),
   );
+}
 
-  if (!auth.isAdmin) {
-    // 一般使用者只有下載功能，不顯示分頁。
-    ui.panels = {};
-    ui.main.replaceChildren(downloadPanel, ui.announcer);
-  } else {
-    const inviteCard = invitationCard();
-    ui.cards.push(inviteCard);
-    ui.panels = {
-      download: downloadPanel,
-      invitations: LK.h(
-        "section",
-        { id: "panel-invitations", class: "lk-stack lk-stack--loose" },
-        [inviteCard],
-      ),
-    };
-    for (const panel of Object.values(ui.panels)) {
-      panel.setAttribute("role", "tabpanel");
-    }
-    const current =
-      TABS.find((tab) => tab.hash && tab.hash === window.location.hash)
-        ?.value ?? "download";
-    ui.main.replaceChildren(
-      buildTabs(current),
-      ...Object.values(ui.panels),
-      ui.announcer,
-    );
-    selectTab(current);
+/** 顯示下載頁，並查詢今天剩餘的配額；管理員的頁首多一個「管理後台」。 */
+function showSignedIn() {
+  const actions = [];
+  if (auth.isAdmin) {
+    const open = LK.Button({
+      label: "管理後台",
+      variant: "plain",
+      size: "sm",
+      onClick: () => navigate("#admin"),
+    });
+    open.id = "open-admin";
+    actions.push(open);
   }
+  renderAppBar({ actions, signedIn: true });
+  document.title = "X 媒體下載器";
+  ui.view ??= buildDownloadView();
+  shell.main.className = "page lk-stack lk-stack--loose";
+  shell.main.replaceChildren(ui.view, shell.announcer);
   applyTheme();
   refreshQuota();
 }
 
+/**
+ * 切換畫面：`#admin/...` 是管理後台，其餘是下載頁。
+ * @param {string} hash 目標網址片段；空字串代表下載頁。
+ */
+function navigate(hash) {
+  if (hash) {
+    window.location.hash = hash;
+    return;
+  }
+  // 回到沒有片段的網址，避免留下多餘的「#」。
+  window.history.pushState(null, "", window.location.pathname);
+  route();
+}
+
+/** 依網址片段顯示對應的畫面；非管理員一律顯示下載頁。 */
+function route() {
+  if (!auth?.signedIn) {
+    return;
+  }
+  const match = ADMIN_ROUTE.exec(window.location.hash);
+  if (match && auth.isAdmin) {
+    showAdmin(match[1] ?? ADMIN_SECTIONS[0].value);
+    return;
+  }
+  showSignedIn();
+}
+
 /** 初始化頁面：處理登入導回、依登入狀態顯示畫面，並跟隨系統主題。 */
 async function init() {
-  document.getElementById("app").replaceChildren(ui.appBar, ui.main);
+  document.getElementById("app").replaceChildren(shell.appBar, shell.main);
   darkScheme.addEventListener("change", applyTheme);
+  window.addEventListener("hashchange", route);
   showLoading("正在確認登入狀態…");
   applyTheme();
 
@@ -1293,7 +676,7 @@ async function init() {
     return;
   }
   if (auth.signedIn) {
-    showSignedIn();
+    route();
   } else {
     showSignedOut();
   }

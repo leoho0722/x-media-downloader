@@ -38,6 +38,23 @@ class Quota:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class DailyUsage:
+    """今天所有使用者建立的下載工作數量（後台的用量總覽）。"""
+
+    day: str
+    """配額時區的日期（ISO 8601）。"""
+
+    resets_at: datetime
+    """配額重置的時間。"""
+
+    limit: int
+    """每人每日可建立的下載工作數量。"""
+
+    counts: dict[str, int]
+    """每位使用者（``sub``）今天建立的下載工作數量；沒有建立的不列出。"""
+
+
 class QuotaExceededError(Exception):
     """使用者今天的下載工作已達上限。"""
 
@@ -78,6 +95,35 @@ class UsageRepository:
         self._limit = limit
         self._timezone = timezone
         self._clock = clock
+
+    @property
+    def limit(self) -> int:
+        """每人每日可建立的下載工作數量。"""
+        return self._limit
+
+    def today(self) -> DailyUsage:
+        """回傳今天所有使用者建立的下載工作數量。
+
+        使用者不多，直接以 scan 讀取今天的計數（排除寄信數量的計數）。
+        """
+        day, resets_at = self._today()
+        counts: dict[str, int] = {}
+        kwargs: dict[str, Any] = {
+            "FilterExpression": "#day = :day AND attribute_exists(job_count)",
+            "ExpressionAttributeNames": {"#day": "day"},
+            "ExpressionAttributeValues": {":day": day},
+        }
+        while True:
+            response = self._table.scan(**kwargs)
+            for item in response.get("Items", []):
+                # 退回配額後可能是 0，視為今天沒有建立工作。
+                if int(item["job_count"]) > 0:
+                    counts[str(item["user_id"])] = int(item["job_count"])
+            last_key = response.get("LastEvaluatedKey")
+            if not last_key:
+                break
+            kwargs["ExclusiveStartKey"] = last_key
+        return DailyUsage(day, resets_at, self._limit, counts)
 
     def consume(self, user_id: str) -> Quota:
         """用掉一次今天的配額。

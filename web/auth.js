@@ -175,6 +175,18 @@ class CognitoAuth {
     }
   }
 
+  /** 登入使用者的 ID（ID token 的 `sub`）；未登入或無法解析時為空字串。 */
+  get sub() {
+    if (!this.session) {
+      return "";
+    }
+    try {
+      return String(decodeJwtPayload(this.session.idToken).sub ?? "");
+    } catch {
+      return "";
+    }
+  }
+
   /**
    * 登入使用者是否為管理員；只用來決定是否顯示管理功能，
    * 權限由 API 依驗證過的 token 判斷。

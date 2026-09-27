@@ -17,15 +17,7 @@ from x_media_downloader.serverless.api import (
     handle_request,
     handler,
 )
-from x_media_downloader.serverless.archive import ArchiveStore
-from x_media_downloader.serverless.config import ServerlessSettings
-from x_media_downloader.serverless.invitations import (
-    InvitationService,
-    InviteOutcome,
-    InviteResult,
-)
 from x_media_downloader.serverless.jobs import JobRepository, JobStatus
-from x_media_downloader.serverless.usage import UsageRepository
 
 from .conftest import (
     ARCHIVE_BUCKET,
@@ -34,7 +26,7 @@ from .conftest import (
     USER,
     USER_POOL_ID,
     FakeClock,
-    FakeInviter,
+    FakeLauncher,
     set_lambda_env,
 )
 
@@ -43,52 +35,6 @@ JOBS_RESOURCE = "/api/jobs"
 
 JOB_RESOURCE = "/api/jobs/{job_id}"
 """查詢工作的 API 路徑（API Gateway resource 格式）。"""
-
-
-class FakeLauncher:
-    """記錄啟動請求、不呼叫 Lambda 的 Worker 啟動器。"""
-
-    def __init__(self, error: Exception | None = None) -> None:
-        """設定啟動時是否拋出例外。"""
-        self.error = error
-        """啟動時要拋出的例外；``None`` 表示成功。"""
-
-        self.launched: list[str] = []
-        """已啟動的工作 ID。"""
-
-    def launch(self, job_id: str) -> None:
-        """記錄工作 ID，或拋出預設的例外。"""
-        if self.error is not None:
-            raise self.error
-        self.launched.append(job_id)
-
-
-@pytest.fixture
-def launcher() -> FakeLauncher:
-    """回傳記錄啟動請求的 Worker 啟動器。"""
-    return FakeLauncher()
-
-
-@pytest.fixture
-def dependencies(
-    settings: ServerlessSettings,
-    repository: JobRepository,
-    usage: UsageRepository,
-    invitation_service: InvitationService,
-    archives: ArchiveStore,
-    launcher: FakeLauncher,
-    clock: FakeClock,
-) -> ApiDependencies:
-    """回傳以 moto 與假元件組成的 API 相依元件。"""
-    return ApiDependencies(
-        settings=settings,
-        repository=repository,
-        usage=usage,
-        invitations=invitation_service,
-        archives=archives,
-        launcher=launcher,
-        clock=clock,
-    )
 
 
 def _request_context(
@@ -233,7 +179,7 @@ def test_create_job_marks_job_failed_when_worker_cannot_start(
         settings=dependencies.settings,
         repository=dependencies.repository,
         usage=dependencies.usage,
-        invitations=dependencies.invitations,
+        admin=dependencies.admin,
         archives=dependencies.archives,
         launcher=FakeLauncher(RuntimeError("Lambda 無法呼叫")),
         clock=dependencies.clock,
@@ -498,155 +444,33 @@ def test_create_job_is_logged(
     }
 
 
-INVITATIONS_RESOURCE = "/api/invitations"
-"""邀請使用者的 API 路徑。"""
-
-
-def _invitations(
-    method: str, body: Any = None, *, groups: str | None = "admins"
-) -> dict[str, Any]:
-    """建立邀請 API 的事件；預設由管理員送出。"""
-    return {
-        "httpMethod": method,
-        "resource": INVITATIONS_RESOURCE,
-        "body": None if body is None else json.dumps(body),
-        "requestContext": _request_context(USER, groups=groups),
+def test_admin_routes_are_delegated(dependencies: ApiDependencies) -> None:
+    event = {
+        "httpMethod": "GET",
+        "resource": "/api/admin/users",
+        "requestContext": _request_context(USER, groups="admins"),
     }
-
-
-@pytest.mark.parametrize("method", ["GET", "POST"])
-@pytest.mark.parametrize("groups", [None, "users", "[users other]"])
-def test_invitations_require_admin(
-    dependencies: ApiDependencies,
-    inviter: FakeInviter,
-    method: str,
-    groups: str | None,
-) -> None:
-    event = _invitations(method, {"emails": ["a@example.com"]}, groups=groups)
 
     response = handle_request(event, dependencies)
 
-    assert response["statusCode"] == 403
-    assert _body(response)["message"] == "只有管理員可以邀請使用者"
-    assert inviter.invited == []
-
-
-@pytest.mark.parametrize(
-    "groups", ["admins", "[admins]", "[users admins]", "users,admins"]
-)
-def test_admin_group_claim_formats(
-    dependencies: ApiDependencies, groups: str
-) -> None:
-    response = handle_request(_invitations("GET", groups=groups), dependencies)
-
     assert response["statusCode"] == 200
+    assert [u["email"] for u in _body(response)["users"]] == [
+        "admin@example.com",
+        "bob@example.com",
+        "carol@example.com",
+    ]
 
 
-def test_create_invitations(
-    dependencies: ApiDependencies, inviter: FakeInviter
-) -> None:
-    response = handle_request(
-        _invitations(
-            "POST",
-            {
-                "emails": [
-                    " Alice@Example.com ",
-                    "bob@example.com",
-                    "",
-                    "alice@example.com",
-                ]
-            },
-        ),
-        dependencies,
-    )
-
-    assert response["statusCode"] == 200
-    body = _body(response)
-    # 去除空白、轉成小寫並去除重複，保留輸入順序。
-    assert inviter.invited == ["alice@example.com", "bob@example.com"]
-    assert [i["email"] for i in body["invitations"]] == inviter.invited
-    assert [i["status"] for i in body["invitations"]] == ["sent", "sent"]
-    assert body["invitations"][0]["invited_by"] == "a@b.test"
-    assert body["email_quota"] == {
-        "limit": 2,
-        "used": 2,
-        "remaining": 0,
-        "resets_at": "2026-09-28T00:00:00+08:00",
+def test_admin_errors_become_responses(dependencies: ApiDependencies) -> None:
+    event = {
+        "httpMethod": "POST",
+        "resource": "/api/admin/users/{user_id}/actions",
+        "pathParameters": {"user_id": "missing"},
+        "body": json.dumps({"action": "disable"}),
+        "requestContext": _request_context(USER, groups="admins"),
     }
 
+    response = handle_request(event, dependencies)
 
-def test_create_invitations_queues_when_email_quota_used_up(
-    dependencies: ApiDependencies, inviter: FakeInviter
-) -> None:
-    emails = ["a@example.com", "b@example.com", "c@example.com"]
-
-    body = _body(
-        handle_request(_invitations("POST", {"emails": emails}), dependencies)
-    )
-
-    assert [i["status"] for i in body["invitations"]] == [
-        "sent",
-        "sent",
-        "queued",
-    ]
-    assert body["invitations"][2]["send_after"] == "2026-09-28T00:00:00+08:00"
-    assert inviter.invited == emails[:2]
-
-
-@pytest.mark.parametrize(
-    ("body", "message"),
-    [
-        ({}, "請提供至少一個電子郵件（emails）"),
-        ({"emails": []}, "請提供至少一個電子郵件（emails）"),
-        ({"emails": ["  "]}, "請提供至少一個電子郵件（emails）"),
-        ({"emails": "a@example.com"}, "請提供至少一個電子郵件（emails）"),
-        ({"emails": [1]}, "請提供至少一個電子郵件（emails）"),
-        (
-            {"emails": ["a@example.com", "not-an-email", "b@c"]},
-            "不是有效的電子郵件：not-an-email、b@c",
-        ),
-        (
-            {"emails": [f"u{i}@example.com" for i in range(11)]},
-            "每次最多邀請 10 位",
-        ),
-    ],
-)
-def test_create_invitations_rejects_invalid_requests(
-    dependencies: ApiDependencies,
-    inviter: FakeInviter,
-    body: dict[str, Any],
-    message: str,
-) -> None:
-    response = handle_request(_invitations("POST", body), dependencies)
-
-    assert response["statusCode"] == 400
-    assert _body(response)["message"] == message
-    assert inviter.invited == []
-
-
-def test_list_invitations(
-    dependencies: ApiDependencies, inviter: FakeInviter, clock: FakeClock
-) -> None:
-    inviter.results["b@example.com"] = InviteResult(
-        InviteOutcome.FAILED, "電子郵件地址無法使用"
-    )
-    handle_request(
-        _invitations("POST", {"emails": ["a@example.com"]}), dependencies
-    )
-    clock.advance(60)
-    handle_request(
-        _invitations("POST", {"emails": ["b@example.com"]}), dependencies
-    )
-
-    response = handle_request(_invitations("GET"), dependencies)
-
-    assert response["statusCode"] == 200
-    body = _body(response)
-    # 最近更新的在前。
-    assert [
-        (i["email"], i["status"], i["error"]) for i in body["invitations"]
-    ] == [
-        ("b@example.com", "failed", "電子郵件地址無法使用"),
-        ("a@example.com", "sent", None),
-    ]
-    assert body["email_quota"]["used"] == 1
+    assert response["statusCode"] == 404
+    assert _body(response)["message"] == "找不到這個使用者"
