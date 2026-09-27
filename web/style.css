@@ -1,150 +1,92 @@
-/* 色彩變數：淺色與深色模式。 */
-:root {
-  --bg: #f5f7fa;
-  --card: #ffffff;
-  --text: #14171a;
-  --muted: #5b6770;
-  --border: #d6dde3;
-  --accent: #1d9bf0;
-  --accent-text: #ffffff;
-  --success: #0f7b3f;
-  --error: #c62828;
-  color-scheme: light dark;
-}
+/*
+ * 頁面版面。元件樣式全部來自 LeoKit（vendor/leokit/），這裡只安排版面，
+ * 並且只使用 LeoKit 的 token，不寫死任何色彩或尺寸。
+ */
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0f1419;
-    --card: #192128;
-    --text: #e7e9ea;
-    --muted: #8b98a5;
-    --border: #2f3a44;
-    --success: #4cc38a;
-    --error: #ff6b6b;
-  }
-}
-
-* {
-  box-sizing: border-box;
+/* LeoKit 元件多半設定了 display，會蓋過瀏覽器對 hidden 屬性的預設樣式。 */
+[hidden] {
+  display: none !important;
 }
 
 body {
   margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font-family: system-ui, -apple-system, "PingFang TC", "Noto Sans TC",
-    "Microsoft JhengHei", sans-serif;
-  line-height: 1.6;
+  min-height: 100vh;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
 }
 
-.container {
-  max-width: 40rem;
+.page-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.page {
+  max-width: var(--content-max);
   margin: 0 auto;
-  padding: 2rem 1rem 4rem;
+  padding: var(--spacing-24) var(--spacing-16) var(--spacing-48);
 }
 
-h1 {
+.page-intro {
   margin: 0;
-  font-size: 1.75rem;
+  color: var(--text-secondary);
 }
 
-h2 {
-  margin: 0 0 0.5rem;
-  font-size: 1.15rem;
+.section-title {
+  margin: 0;
+  color: var(--text-primary);
 }
 
-.subtitle,
-.hint {
-  color: var(--muted);
+.section-sub {
+  margin: 0;
+  color: var(--text-secondary);
 }
 
-.card {
-  margin-top: 1.5rem;
-  padding: 1.25rem;
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 12px;
+/*
+ * 按鈕載入態：LeoKit 的按鈕規範要求保留原尺寸、換成 spinner 並鎖住互動，
+ * 但沒有提供對應樣式；spinner 預設的 brand 色在主要按鈕上會看不見，
+ * 這裡改用按鈕自身的前景色。
+ */
+.lk-btn[aria-busy="true"] {
+  pointer-events: none;
 }
 
-.field {
-  margin-bottom: 1rem;
+.lk-btn[aria-busy="true"] .lk-spinner {
+  width: var(--icon-md);
+  height: var(--icon-md);
 }
 
-.field > label:not(.checkbox) {
-  display: block;
-  margin-bottom: 0.25rem;
-  font-weight: 600;
+.lk-btn--primary[aria-busy="true"] .lk-spinner {
+  border-color: var(--brand-hover);
+  border-top-color: var(--text-on-brand);
 }
 
-input[type="password"],
-textarea {
-  width: 100%;
-  padding: 0.6rem 0.75rem;
-  color: var(--text);
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  font: inherit;
-}
-
-textarea {
-  resize: vertical;
-}
-
-input:focus-visible,
-textarea:focus-visible,
-button:focus-visible,
-.button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-.checkbox {
+.job-head {
   display: flex;
-  gap: 0.5rem;
   align-items: center;
-  margin-top: 0.5rem;
-  color: var(--muted);
+  gap: var(--spacing-12);
 }
 
-button,
-.button {
-  display: inline-block;
-  margin-top: 1rem;
-  padding: 0.65rem 1.5rem;
-  color: var(--accent-text);
-  background: var(--accent);
-  border: none;
-  border-radius: 999px;
-  font: inherit;
-  font-weight: 600;
-  text-decoration: none;
-  cursor: pointer;
+.tabular {
+  font-variant-numeric: tabular-nums;
 }
 
-button:disabled {
-  opacity: 0.6;
-  cursor: progress;
+.page-note {
+  margin: 0;
+  color: var(--text-tertiary);
 }
 
-.error {
-  color: var(--error);
+.noscript {
+  max-width: var(--content-max);
+  margin: var(--spacing-24) auto;
+  padding: 0 var(--spacing-16);
 }
 
-.status {
-  font-weight: 600;
-}
-
-.status[data-tone="success"] {
-  color: var(--success);
-}
-
-.status[data-tone="error"] {
-  color: var(--error);
-}
-
-.issues {
-  padding-left: 1.25rem;
-  color: var(--muted);
-  overflow-wrap: anywhere;
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
 }

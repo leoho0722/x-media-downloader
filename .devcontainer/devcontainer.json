@@ -5,7 +5,11 @@
   },
   "features": {
     // 第二版部署用的 AWS CLI（預設安裝最新版）。
-    "ghcr.io/devcontainers/features/aws-cli:1": {}
+    "ghcr.io/devcontainers/features/aws-cli:1": {},
+    // 更新 LeoKit（scripts/update-leokit.sh）需要 Node.js 26 以上。
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "26"
+    }
   },
   "containerEnv": {
     // uv 快取與工作目錄位於不同檔案系統，改用複製避免 hardlink 警告。

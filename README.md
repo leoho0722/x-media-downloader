@@ -7,6 +7,8 @@
 - Provider 架構：推文來源與下載流程解耦，方便日後擴充
 - **第一版：CLI**（`xmd`）
 - **第二版：AWS Lambda（Serverless）+ Web 介面**，下載結果打包成 zip 並提供限時下載連結
+- Web 介面採用 **LeoKit Design System**
+- **XMDLogger**：以正體中文輸出 log，terminal 為易讀文字、CloudWatch 為可查詢的 JSON
 
 ## 畫質選擇規則
 
@@ -29,6 +31,7 @@
 
 - Python 3.14、uv
 - AWS CLI、AWS SAM CLI（第二版部署用）
+- Node.js 26（更新 LeoKit 用）
 - 建立後自動執行 `uv sync --locked --all-extras`
 
 ### 本機環境
@@ -73,6 +76,7 @@ uv run xmd download https://x.com/someone/status/1234567890123456789 --include-q
 | `--overwrite` | 覆寫已存在的檔案（預設略過） |
 | `-c, --concurrency` | 同時下載數量（預設 `XMD_CONCURRENCY` 或 4） |
 | `--env-file` | 改用指定的設定檔，取代 `./.env` |
+| `-v, --verbose` | 在 stderr 顯示處理過程的 log；`-vv` 再加上除錯訊息 |
 
 結束代碼：`0` 全部成功（含略過已存在的檔案）、`1` 有推文或檔案失敗、`2` 參數或設定錯誤。
 
@@ -87,6 +91,8 @@ uv run xmd download https://x.com/someone/status/1234567890123456789 --include-q
 | `XMD_CONCURRENCY` | `4` | 同時下載數量（1～32） |
 | `XMD_TIMEOUT` | `30` | HTTP 逾時秒數 |
 | `XMD_RETRIES` | `2` | 下載遇到網路錯誤、HTTP 429/5xx 時的重試次數（0～10） |
+| `XMD_LOG_LEVEL` | CLI `WARNING`／Lambda `INFO` | log 最低等級：`DEBUG`、`INFO`、`WARNING`、`ERROR`（不分大小寫） |
+| `XMD_LOG_FORMAT` | `auto` | `auto`（Lambda 用 JSON、其餘用文字）、`text` 或 `json` |
 
 ## 第二版：AWS Lambda + Web 介面
 
@@ -164,6 +170,22 @@ flowchart LR
 | `DownloadUrlExpiresSeconds` | `3600` | 下載連結有效秒數 |
 | `WorkerMemorySize` | `1024` | Worker 記憶體（MB） |
 | `WorkerEphemeralStorageSize` | `2048` | Worker `/tmp` 空間（MB），需容納一次下載的所有媒體 |
+| `LogLevel` | `INFO` | 寫到 CloudWatch Logs 的最低等級 |
+
+### Web 介面（LeoKit Design System）
+
+`web/` 以 [LeoKit](https://github.com/leoho0722/LeoKit) 的 Web 實作組成，沒有打包工具，也沒有其他前端相依：
+
+- `web/vendor/leokit/`：LeoKit **v0.1.0**（目前最新版）的建置產物：`tokens.css`（語意 token）、`leokit.css`（`.lk-*` 元件樣式）、`leokit.iife.js`（`window.LeoKit` 元件工廠）。
+- 畫面全部由 LeoKit 元件組成：`AppBar`、`Card`、`TextField`、`Checkbox`、`Toggle`、`Button`、`Badge`、`Progress`、`Banner`、`List`／`ListRow`。
+- 主題跟隨系統的淺色／深色設定；深色主題的卡片改用 flat（LeoKit Card 規範）。
+- 依 LeoKit 規範處理：欄位錯誤態（紅框加圖示加文字，焦點移到錯誤欄位）、狀態以圖示加文字的 `Badge` 表達、超過 1 秒才顯示進度條、畫面上只保留一個主要按鈕。
+
+LeoKit 的 npm 套件放在需要認證的 GitHub Packages，因此改從公開 repo 的 tag 建置後放進 repo。要更新版本時執行：
+
+```bash
+scripts/update-leokit.sh v0.2.0   # 省略參數則重新建置 VERSION 記錄的版本
+```
 
 ### API
 
@@ -192,6 +214,43 @@ flowchart LR
 }
 ```
 
+## Log（XMDLogger）
+
+所有模組都透過 `x_media_downloader.logger.get_logger()` 取得 `XMDLogger`，訊息以正體中文撰寫，並以關鍵字參數附加結構化欄位：
+
+```python
+from x_media_downloader.logger import get_logger, log_context
+
+logger = get_logger("downloader")
+logger.info("已儲存檔案", key="alice/100_1.jpg")
+
+with log_context(job_id=job.id):  # 區塊內的每一筆 log 都會帶上 job_id
+    logger.warning("下載失敗，稍後重試", attempt=1)
+```
+
+**terminal**（CLI，輸出到 stderr，不會混進下載結果）：
+
+```text
+2026-09-27 12:00:01 資訊 x_api｜X API 回傳推文（requested=1，returned=1，missing=0）
+2026-09-27 12:00:02 警告 downloader｜下載失敗，稍後重試（key=alice/100_2.mp4，error=HTTP 503，attempt=1，wait_seconds=1.0）
+```
+
+CLI 預設只顯示警告與錯誤；加上 `-v` 顯示處理過程，`-vv` 再加上除錯訊息，也可以用 `XMD_LOG_LEVEL` 設定。
+
+**CloudWatch**（在 Lambda 上自動改用 JSON，每行一個物件，中文不跳脫）：
+
+```json
+{"time": "2026-09-27T04:00:02.123Z", "level": "INFO", "level_label": "資訊", "logger": "worker", "message": "下載工作完成", "aws_request_id": "8f5c…", "job_id": "3f0c…", "saved": 2, "failures": 0}
+```
+
+Lambda 的每一筆 log 都帶著 `aws_request_id`，Worker 另外帶 `job_id`，可以直接在 CloudWatch Logs Insights 查詢：
+
+```text
+fields @timestamp, level_label, logger, message
+| filter job_id = "3f0c…"
+| sort @timestamp asc
+```
+
 ## 程式架構
 
 | 模組 | 職責 |
@@ -205,11 +264,12 @@ flowchart LR
 | `storage.py` | `Storage` 介面與本機實作（先寫 `.part` 再改名，避免殘留不完整檔案） |
 | `service.py` | 串接 Provider → 下載規劃 → 下載，CLI 與 Lambda 共用 |
 | `cli.py` | 第一版 Typer CLI |
+| `logger.py` | XMDLogger：正體中文 log，terminal 文字／CloudWatch JSON |
 | `serverless/api.py` | 第二版 API Lambda：建立／查詢工作 |
 | `serverless/worker.py` | 第二版 Worker Lambda：下載、打包 zip、上傳 S3 |
 | `serverless/jobs.py` | 下載工作模型與 DynamoDB 儲存庫 |
 | `serverless/archive.py` | zip 打包、S3 上傳與 presigned URL |
-| `web/` | 第二版 Web 介面（原生 HTML／JS／CSS） |
+| `web/` | 第二版 Web 介面（LeoKit Design System，原生 JS） |
 | `template.yaml` | 第二版 AWS 基礎設施（SAM） |
 
 設計重點：
@@ -226,6 +286,7 @@ uv run ruff check .          # Lint（PEP 8、PEP 257 等規則）
 uv run ruff format .         # 格式化（每行 79 字元）
 uv run pytest                # 測試（AWS 服務以 moto 模擬，HTTP 以 respx 模擬）
 sam validate --lint          # 驗證 SAM template
+scripts/update-leokit.sh     # 重新建置並更新 web/vendor/leokit
 ```
 
 - 程式註解與 docstring 一律使用正體中文；class、property、常數皆需撰寫 docstring。
