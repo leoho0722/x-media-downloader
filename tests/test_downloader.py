@@ -26,7 +26,9 @@ VIDEO_URL = "https://video.twimg.com/v/1280x720/b.mp4"
 """測試用的影片網址。"""
 
 
-def _task(url: str = PHOTO_URL, key: str = "alice/1_1.jpg") -> DownloadTask:
+def _task(
+    url: str = PHOTO_URL, key: str = "alice/1/image_1.jpg"
+) -> DownloadTask:
     """建立測試用的下載任務。"""
     return DownloadTask(
         tweet_id="1",
@@ -73,36 +75,38 @@ async def test_download_saves_file(
     result = await _downloader(http, tmp_path).download(_task())
 
     assert result.status is DownloadStatus.SAVED
-    assert result.location == str(tmp_path / "alice" / "1_1.jpg")
-    assert (tmp_path / "alice" / "1_1.jpg").read_bytes() == b"image-bytes"
+    assert result.location == str(tmp_path / "alice" / "1" / "image_1.jpg")
+    assert (
+        tmp_path / "alice" / "1" / "image_1.jpg"
+    ).read_bytes() == b"image-bytes"
 
 
 async def test_download_skips_existing_file(
     http: httpx.AsyncClient, tmp_path: Path, respx_mock: respx.MockRouter
 ) -> None:
     route = respx_mock.get(PHOTO_URL).respond(content=b"new")
-    (tmp_path / "alice").mkdir()
-    (tmp_path / "alice" / "1_1.jpg").write_bytes(b"old")
+    (tmp_path / "alice" / "1").mkdir(parents=True)
+    (tmp_path / "alice" / "1" / "image_1.jpg").write_bytes(b"old")
 
     result = await _downloader(http, tmp_path).download(_task())
 
     assert result.status is DownloadStatus.SKIPPED
     assert not route.called
-    assert (tmp_path / "alice" / "1_1.jpg").read_bytes() == b"old"
+    assert (tmp_path / "alice" / "1" / "image_1.jpg").read_bytes() == b"old"
 
 
 async def test_download_overwrites_when_asked(
     http: httpx.AsyncClient, tmp_path: Path, respx_mock: respx.MockRouter
 ) -> None:
     respx_mock.get(PHOTO_URL).respond(content=b"new")
-    (tmp_path / "alice").mkdir()
-    (tmp_path / "alice" / "1_1.jpg").write_bytes(b"old")
+    (tmp_path / "alice" / "1").mkdir(parents=True)
+    (tmp_path / "alice" / "1" / "image_1.jpg").write_bytes(b"old")
 
     downloader = _downloader(http, tmp_path, overwrite=True)
     result = await downloader.download(_task())
 
     assert result.status is DownloadStatus.SAVED
-    assert (tmp_path / "alice" / "1_1.jpg").read_bytes() == b"new"
+    assert (tmp_path / "alice" / "1" / "image_1.jpg").read_bytes() == b"new"
 
 
 async def test_download_does_not_retry_client_errors(
@@ -115,7 +119,7 @@ async def test_download_does_not_retry_client_errors(
     assert result.status is DownloadStatus.FAILED
     assert result.error == "HTTP 404"
     assert route.call_count == 1
-    assert not (tmp_path / "alice" / "1_1.jpg").exists()
+    assert not (tmp_path / "alice" / "1" / "image_1.jpg").exists()
 
 
 async def test_download_retries_server_errors(
@@ -171,7 +175,7 @@ async def test_download_all_reports_every_result(
     seen: list[DownloadResult] = []
     tasks = [
         _task(),
-        _task(url=VIDEO_URL, key="alice/1_2.mp4"),
+        _task(url=VIDEO_URL, key="alice/1/video_2.mp4"),
     ]
 
     downloader = _downloader(
@@ -185,8 +189,8 @@ async def test_download_all_reports_every_result(
         DownloadStatus.FAILED,
     ]
     assert sorted(r.task.key for r in seen) == [
-        "alice/1_1.jpg",
-        "alice/1_2.mp4",
+        "alice/1/image_1.jpg",
+        "alice/1/video_2.mp4",
     ]
 
 
@@ -218,11 +222,15 @@ async def test_download_logs_retries_and_failures(
             "WARNING",
             "下載失敗，稍後重試",
             {
-                "key": "alice/1_1.jpg",
+                "key": "alice/1/image_1.jpg",
                 "error": "HTTP 503",
                 "attempt": 1,
                 "wait_seconds": 0,
             },
         ),
-        ("ERROR", "下載失敗", {"key": "alice/1_1.jpg", "error": "HTTP 503"}),
+        (
+            "ERROR",
+            "下載失敗",
+            {"key": "alice/1/image_1.jpg", "error": "HTTP 503"},
+        ),
     ]

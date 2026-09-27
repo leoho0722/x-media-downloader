@@ -48,7 +48,7 @@ class DownloadTask:
     """最高畫質的下載網址。"""
 
     key: str
-    """儲存鍵，格式為 ``{screen_name}/{tweet_id}_{n}.{ext}``。"""
+    """儲存鍵，格式為 ``{screen_name}/{tweet_id}/{類型}_{n}.{ext}``。"""
 
     thumbnail_url: str | None = None
     """供網頁預覽的縮圖網址。"""

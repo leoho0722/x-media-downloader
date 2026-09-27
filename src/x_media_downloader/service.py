@@ -98,7 +98,13 @@ def plan_downloads(
                     )
                     continue
                 author = safe_author(source.author)
-                key = media_key(author, source.id, index, target.extension)
+                key = media_key(
+                    author,
+                    source.id,
+                    index,
+                    target.extension,
+                    media_type=media.type,
+                )
                 # 同一個媒體可能同時來自原推文與引用它的推文。
                 if key in seen:
                     continue

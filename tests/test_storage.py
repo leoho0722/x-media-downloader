@@ -19,16 +19,16 @@ async def test_save_writes_file_and_creates_directories(
 ) -> None:
     storage = LocalStorage(tmp_path)
 
-    location = await storage.save("alice/1_1.jpg", _chunks(b"ab", b"cd"))
+    location = await storage.save("alice/1/image_1.jpg", _chunks(b"ab", b"cd"))
 
-    path = tmp_path / "alice" / "1_1.jpg"
+    path = tmp_path / "alice" / "1" / "image_1.jpg"
     assert location == str(path)
     assert path.read_bytes() == b"abcd"
-    assert await storage.exists("alice/1_1.jpg")
+    assert await storage.exists("alice/1/image_1.jpg")
 
 
 async def test_exists_is_false_for_missing_file(tmp_path: Path) -> None:
-    assert not await LocalStorage(tmp_path).exists("alice/1_1.jpg")
+    assert not await LocalStorage(tmp_path).exists("alice/1/image_1.jpg")
 
 
 async def test_failed_save_leaves_no_files(tmp_path: Path) -> None:
@@ -39,9 +39,9 @@ async def test_failed_save_leaves_no_files(tmp_path: Path) -> None:
     storage = LocalStorage(tmp_path)
 
     with pytest.raises(ConnectionError):
-        await storage.save("alice/1_1.mp4", broken())
+        await storage.save("alice/1/video_1.mp4", broken())
 
-    assert list((tmp_path / "alice").iterdir()) == []
+    assert list((tmp_path / "alice" / "1").iterdir()) == []
 
 
 async def test_failed_overwrite_keeps_previous_file(tmp_path: Path) -> None:
@@ -50,12 +50,12 @@ async def test_failed_overwrite_keeps_previous_file(tmp_path: Path) -> None:
         raise ConnectionError("stream interrupted")
 
     storage = LocalStorage(tmp_path)
-    await storage.save("alice/1_1.mp4", _chunks(b"old"))
+    await storage.save("alice/1/video_1.mp4", _chunks(b"old"))
 
     with pytest.raises(ConnectionError):
-        await storage.save("alice/1_1.mp4", broken())
+        await storage.save("alice/1/video_1.mp4", broken())
 
-    assert (tmp_path / "alice" / "1_1.mp4").read_bytes() == b"old"
+    assert (tmp_path / "alice" / "1" / "video_1.mp4").read_bytes() == b"old"
 
 
 @pytest.mark.parametrize("key", ["../escape.jpg", "/abs/1.jpg", "a/../../b"])

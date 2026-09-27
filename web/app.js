@@ -62,7 +62,7 @@ const ui = {
   /** 「一併下載被引用推文的媒體」勾選框。 */
   includeQuoted: LK.Checkbox({
     label: "一併下載被引用推文的媒體",
-    description: "被引用推文的媒體會存放在原作者的資料夾。",
+    description: "被引用推文的媒體會存放在原作者與原推文的資料夾。",
     checked: false,
   }),
   /** 送出表單的按鈕。 */

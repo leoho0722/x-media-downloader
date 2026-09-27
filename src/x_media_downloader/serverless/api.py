@@ -8,7 +8,7 @@
   下載任何媒體）。
 - ``POST /api/jobs/{job_id}/selections``：依媒體清單下載要的檔案並打包成
   zip（「全部下載」時為所有檔案），body 為
-  ``{"keys": ["alice/100_1.jpg"]}``。
+  ``{"keys": ["alice/100/image_1.jpg"]}``。
 - ``GET /api/jobs/{job_id}/selections/{selection_id}``：查詢打包狀態；
   完成後附上 zip 下載連結。
 - ``GET /api/quota``：查詢今天剩餘的下載工作數量。

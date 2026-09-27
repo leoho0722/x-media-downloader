@@ -100,9 +100,9 @@ def test_download_saves_highest_quality_media(
     result = runner.invoke(app, ["download", TWEET_URL, "-o", str(output)])
 
     assert result.exit_code == 0, result.output
-    assert (output / "alice" / "100_1.jpg").read_bytes() == b"photo"
-    assert (output / "alice" / "100_2.mp4").read_bytes() == b"video"
-    assert "已儲存 alice/100_1.jpg" in result.output
+    assert (output / "alice" / "100" / "image_1.jpg").read_bytes() == b"photo"
+    assert (output / "alice" / "100" / "video_2.mp4").read_bytes() == b"video"
+    assert "已儲存 alice/100/image_1.jpg" in result.output
     assert "完成：已儲存 2、已略過 0、失敗 0。" in result.output
 
 
@@ -112,13 +112,15 @@ def test_download_skips_existing_files(
 ) -> None:
     respx_mock.get(TWEETS_URL).respond(json=LOOKUP_RESPONSE)
     respx_mock.get(VIDEO_URL).respond(content=b"video")
-    (tmp_path / "downloads" / "alice").mkdir(parents=True)
-    (tmp_path / "downloads" / "alice" / "100_1.jpg").write_bytes(b"old")
+    (tmp_path / "downloads" / "alice" / "100").mkdir(parents=True)
+    (tmp_path / "downloads" / "alice" / "100" / "image_1.jpg").write_bytes(
+        b"old"
+    )
 
     result = runner.invoke(app, ["download", "100"])
 
     assert result.exit_code == 0, result.output
-    assert "已略過 alice/100_1.jpg（檔案已存在）" in result.output
+    assert "已略過 alice/100/image_1.jpg（檔案已存在）" in result.output
     assert "完成：已儲存 1、已略過 1、失敗 0。" in result.output
 
 

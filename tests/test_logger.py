@@ -38,7 +38,7 @@ def test_text_output_is_readable_traditional_chinese() -> None:
     stream = _capture(LogFormat.TEXT)
 
     get_logger("downloader").info(
-        "已儲存檔案", key="alice/1_1.jpg", bytes=1024
+        "已儲存檔案", key="alice/1/image_1.jpg", bytes=1024
     )
 
     line = stream.getvalue().rstrip("\n")
@@ -46,7 +46,8 @@ def test_text_output_is_readable_traditional_chinese() -> None:
     assert len(date) == 10
     assert len(time) == 8
     assert (
-        rest == "資訊 downloader｜已儲存檔案（key=alice/1_1.jpg，bytes=1024）"
+        rest
+        == "資訊 downloader｜已儲存檔案（key=alice/1/image_1.jpg，bytes=1024）"
     )
 
 

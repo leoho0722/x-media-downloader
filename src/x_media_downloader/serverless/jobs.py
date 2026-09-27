@@ -42,7 +42,7 @@ class FileFailure:
     """打包時下載失敗的一個檔案。"""
 
     file: str
-    """zip 內的路徑，例如 ``alice/100_1.jpg``。"""
+    """zip 內的路徑，例如 ``alice/100/image_1.jpg``。"""
 
     reason: str
     """失敗原因。"""

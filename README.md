@@ -67,18 +67,27 @@ uv run xmd download 1234567890123456789 --env prod
 
 ```text
 正在下載 1 則推文到 downloads
-已儲存 someone/1234567890123456789_1.jpg
-已儲存 someone/1234567890123456789_2.mp4
+已儲存 someone/1234567890123456789/image_1.jpg
+已儲存 someone/1234567890123456789/video_2.mp4
 
 完成：已儲存 2、已略過 0、失敗 0。
 ```
 
-檔案存放規則為 `{輸出目錄}/{screen_name}/{tweet_id}_{n}.{ext}`，`n` 為媒體在推文中的順序（從 1 起算）。
+檔案存放規則為 `{XMD_OUTPUT_DIR}/{screen_name}/{tweet_id}/{類型}_{n}.{ext}`：每則推文一個資料夾；類型為 `image`（照片）、`video`（影片）或 `gif`（GIF，存成 mp4）；`n` 為媒體在推文中的順序（從 1 起算），因此同一則推文的檔名不會重複，排序也與推文一致。例如：
+
+```text
+downloads/alice/1234567890/image_1.jpg
+downloads/alice/1234567890/image_2.jpg
+downloads/alice/1234567890/video_3.mp4
+downloads/bob/9876543210/gif_1.mp4
+```
+
+網頁版的 zip 也使用相同的路徑（不含 `downloads/`）。
 
 | 選項 | 說明 |
 | --- | --- |
 | `-o, --output` | 輸出目錄（預設 `XMD_OUTPUT_DIR` 或 `downloads`） |
-| `--include-quoted` | 一併下載被引用推文的媒體，存放在原作者的資料夾 |
+| `--include-quoted` | 一併下載被引用推文的媒體，存放在原作者與原推文的資料夾 |
 | `--overwrite` | 覆寫已存在的檔案（預設略過） |
 | `-c, --concurrency` | 同時下載數量（預設 `XMD_CONCURRENCY` 或 4） |
 | `-e, --env` | 使用哪一組 X API 憑證：`dev` 或 `prod`（預設 `XMD_ENV` 或 `dev`） |
@@ -364,14 +373,14 @@ scripts/update-leokit.sh v0.2.0   # 省略參數則重新建置 VERSION 記錄�
   "expires_at": "2026-09-28T12:00:00+00:00",
   "media": {
     "alice_1234567890123456789": [
-      {"file": "alice/1234567890123456789_1.jpg", "type": "photo", "url": "https://pbs.twimg.com/media/…?format=jpg&name=orig", "thumbnail_url": "https://pbs.twimg.com/media/…?format=jpg&name=small", "duration_ms": null},
-      {"file": "alice/1234567890123456789_2.mp4", "type": "video", "url": "https://video.twimg.com/…/1280x720/….mp4", "thumbnail_url": "https://pbs.twimg.com/…/img/….jpg", "duration_ms": 15250}
+      {"file": "alice/1234567890123456789/image_1.jpg", "type": "photo", "url": "https://pbs.twimg.com/media/…?format=jpg&name=orig", "thumbnail_url": "https://pbs.twimg.com/media/…?format=jpg&name=small", "duration_ms": null},
+      {"file": "alice/1234567890123456789/video_2.mp4", "type": "video", "url": "https://video.twimg.com/…/1280x720/….mp4", "thumbnail_url": "https://pbs.twimg.com/…/img/….jpg", "duration_ms": 15250}
     ]
   }
 }
 ```
 
-`POST /api/jobs/{job_id}/selections`：依媒體清單下載要的檔案並打包成 zip，body 為 `{"keys": ["alice/1234567890123456789_2.mp4"]}`，回應 `202`。「全部下載」時 `keys` 為所有檔案。`keys` 必須是媒體清單中的 `file`；同一組檔案（不論順序）會沿用同一次打包，每個工作最多打包 20 組不同的檔案（超過回應 `429`），工作還沒完成時回應 `409`。
+`POST /api/jobs/{job_id}/selections`：依媒體清單下載要的檔案並打包成 zip，body 為 `{"keys": ["alice/1234567890123456789/video_2.mp4"]}`，回應 `202`。「全部下載」時 `keys` 為所有檔案。`keys` 必須是媒體清單中的 `file`；同一組檔案（不論順序）會沿用同一次打包，每個工作最多打包 20 組不同的檔案（超過回應 `429`），工作還沒完成時回應 `409`。
 
 `GET /api/jobs/{job_id}/selections/{selection_id}`：查詢打包狀態（`pending`、`running`、`succeeded`、`failed`）；`saved` 為放進 zip 的檔案數，`failures` 列出下載失敗的檔案（`{"file": …, "reason": …}`），完成時附上 `download_url` 與 `download_expires_at`。下載檔名為 `x-media-<建立時間>.zip`，只選取部分檔案時為 `x-media-<建立時間>-selected-<檔案數>.zip`。
 
@@ -383,7 +392,7 @@ scripts/update-leokit.sh v0.2.0   # 省略參數則重新建置 VERSION 記錄�
 from x_media_downloader.logger import get_logger, log_context
 
 logger = get_logger("downloader")
-logger.info("已儲存檔案", key="alice/100_1.jpg")
+logger.info("已儲存檔案", key="alice/100/image_1.jpg")
 
 with log_context(job_id=job.id):  # 區塊內的每一筆 log 都會帶上 job_id
     logger.warning("下載失敗，稍後重試", attempt=1)
@@ -393,7 +402,7 @@ with log_context(job_id=job.id):  # 區塊內的每一筆 log 都會帶上 job_i
 
 ```text
 2026-09-27 12:00:01 資訊 x_api｜X API 回傳推文（requested=1，returned=1，missing=0）
-2026-09-27 12:00:02 警告 downloader｜下載失敗，稍後重試（key=alice/100_2.mp4，error=HTTP 503，attempt=1，wait_seconds=1.0）
+2026-09-27 12:00:02 警告 downloader｜下載失敗，稍後重試（key=alice/100/video_2.mp4，error=HTTP 503，attempt=1，wait_seconds=1.0）
 ```
 
 CLI 與 Lambda 預設都顯示 `INFO` 以上的 log；CLI 加上 `-v` 會再顯示除錯訊息，也可以用 `XMD_LOG_LEVEL` 調整。
@@ -420,7 +429,7 @@ fields @timestamp, level_label, logger, message
 | `providers/base.py` | `TweetProvider` 介面：取得推文並轉換成領域模型 |
 | `providers/x_api_provider.py` | X API v2 實作：一次最多查 100 則、錯誤轉換（401／429／網路錯誤） |
 | `quality.py` | 照片 `name=orig` 改寫、影片最高位元率挑選 |
-| `naming.py` | 產生 `{screen_name}/{tweet_id}_{n}.{ext}` 儲存鍵 |
+| `naming.py` | 產生 `{screen_name}/{tweet_id}/{類型}_{n}.{ext}` 儲存鍵 |
 | `downloader.py` | 並行下載、暫時性錯誤重試、略過已存在的檔案 |
 | `storage.py` | `Storage` 介面與本機實作（先寫 `.part` 再改名，避免殘留不完整檔案） |
 | `service.py` | 串接 Provider → 下載規劃 → 下載，CLI 與 Lambda 共用（Lambda 分成只取清單的 `run_plan` 與只下載指定檔案的 `run_tasks`） |

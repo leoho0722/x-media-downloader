@@ -22,7 +22,7 @@ MANIFEST = Manifest.from_tasks(
             author="alice",
             media_type=MediaType.PHOTO,
             url="https://pbs.twimg.com/media/A?format=jpg&name=orig",
-            key="alice/100_1.jpg",
+            key="alice/100/image_1.jpg",
         )
     ]
 )
@@ -37,13 +37,17 @@ def test_build_archive_uses_given_names_and_order(tmp_path: Path) -> None:
     destination = tmp_path / "media.zip"
 
     count = build_archive(
-        [(first, "bob/2_1.mp4"), (second, "alice/1_1.jpg")], destination
+        [(first, "bob/2/video_1.mp4"), (second, "alice/1/image_1.jpg")],
+        destination,
     )
 
     assert count == 2
     with zipfile.ZipFile(destination) as archive:
-        assert archive.namelist() == ["bob/2_1.mp4", "alice/1_1.jpg"]
-        assert archive.read("alice/1_1.jpg") == b"photo"
+        assert archive.namelist() == [
+            "bob/2/video_1.mp4",
+            "alice/1/image_1.jpg",
+        ]
+        assert archive.read("alice/1/image_1.jpg") == b"photo"
         assert all(
             info.compress_type == zipfile.ZIP_STORED
             for info in archive.infolist()
