@@ -1,5 +1,6 @@
-"""下載請求格式（CLI 的 urls.json 與 POST /api/jobs 的 body）的測試。"""
+"""下載請求格式（POST /api/jobs 的 body 與 CLI 的 urls.json）的測試。"""
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -8,6 +9,7 @@ import pytest
 from x_media_downloader.download_request import (
     DownloadRequest,
     InvalidDownloadRequestError,
+    load_urls_file,
 )
 
 URLS_EXAMPLE = Path(__file__).resolve().parents[1] / "urls.example.json"
@@ -35,7 +37,7 @@ def test_from_payload_reads_include_quoted() -> None:
 @pytest.mark.parametrize(
     ("payload", "message"),
     [
-        (["1"], "請求內容必須是 JSON 物件"),
+        (["1"], "必須是 JSON 物件"),
         ({}, "請提供至少一個推文網址（urls）"),
         ({"urls": []}, "請提供至少一個推文網址（urls）"),
         ({"urls": "1"}, "請提供至少一個推文網址（urls）"),
@@ -53,13 +55,45 @@ def test_from_payload_rejects_invalid_content(
         DownloadRequest.from_payload(payload)
 
 
-def test_from_json_rejects_invalid_json() -> None:
-    with pytest.raises(InvalidDownloadRequestError, match="必須是 JSON"):
-        DownloadRequest.from_json("not json")
+def test_load_urls_file_keeps_order() -> None:
+    urls = load_urls_file('{"urls": ["https://x.com/a/status/2", "1"]}')
+
+    assert urls == ("https://x.com/a/status/2", "1")
 
 
-def test_urls_example_is_valid() -> None:
-    request = DownloadRequest.from_json(URLS_EXAMPLE.read_bytes())
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("not json", "必須是 JSON"),
+        ('["1"]', "必須是 JSON 物件"),
+        ("{}", "請提供至少一個推文網址（urls）"),
+        ('{"urls": []}', "請提供至少一個推文網址（urls）"),
+        ('{"urls": [1]}', "請提供至少一個推文網址（urls）"),
+        (
+            '{"urls": ["1"], "note": "x", "extra": 1}',
+            "只能包含 urls 陣列，不支援的欄位：extra、note$",
+        ),
+        (
+            '{"urls": ["1"], "include_quoted": false}',
+            "不支援的欄位：include_quoted（要下載被引用推文請改用"
+            " --include-quoted）",
+        ),
+    ],
+)
+def test_load_urls_file_rejects_invalid_content(
+    text: str, message: str
+) -> None:
+    with pytest.raises(InvalidDownloadRequestError, match=message):
+        load_urls_file(text)
 
-    assert len(request.urls) == 3
-    assert request.include_quoted is False
+
+def test_urls_example_is_valid_for_cli_and_api() -> None:
+    text = URLS_EXAMPLE.read_bytes()
+
+    urls = load_urls_file(text)
+
+    assert len(urls) == 3
+    # 同一份檔案也是合法的 POST /api/jobs body。
+    assert DownloadRequest.from_payload(json.loads(text)) == DownloadRequest(
+        urls=urls, include_quoted=False
+    )

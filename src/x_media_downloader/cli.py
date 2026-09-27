@@ -12,8 +12,8 @@ from rich.markup import escape
 from x_media_downloader import __version__
 from x_media_downloader.config import AppEnv, Settings
 from x_media_downloader.download_request import (
-    DownloadRequest,
     InvalidDownloadRequestError,
+    load_urls_file,
 )
 from x_media_downloader.downloader import DownloadResult, DownloadStatus
 from x_media_downloader.errors import (
@@ -91,8 +91,8 @@ def download(
             exists=True,
             dir_okay=False,
             help=(
-                "從 JSON 檔讀取推文網址，格式與 POST /api/jobs 的 body 相同："
-                '{"urls": [...], "include_quoted": false}。'
+                '從 JSON 檔讀取推文網址，格式為 {"urls": [...]}；'
+                "同一份檔案也可以當成 POST /api/jobs 的 body。"
             ),
             show_default=False,
         ),
@@ -160,9 +160,7 @@ def download(
     """下載一或多則推文的照片與影片；說明文字由 ``help`` 參數提供。"""
     values = list(urls or [])
     if input_file is not None:
-        request = _read_request(input_file)
-        values = [*request.urls, *values]
-        include_quoted = include_quoted or request.include_quoted
+        values = [*_read_urls_file(input_file), *values]
     if not values:
         raise typer.BadParameter(
             "請提供推文網址，或以 --input 指定 urls.json", param_hint="URLS"
@@ -205,10 +203,10 @@ def download(
         raise typer.Exit(EXIT_FAILURE)
 
 
-def _read_request(path: Path) -> DownloadRequest:
-    """讀取 ``--input`` 的 JSON 檔（格式同 ``POST /api/jobs`` 的 body）。"""
+def _read_urls_file(path: Path) -> tuple[str, ...]:
+    """讀取 ``--input`` 的 ``urls.json``（只包含 ``urls`` 陣列）。"""
     try:
-        return DownloadRequest.from_json(path.read_bytes())
+        return load_urls_file(path.read_bytes())
     except (OSError, InvalidDownloadRequestError) as exc:
         raise typer.BadParameter(
             f"{path} 的內容不正確：{exc}", param_hint="--input"

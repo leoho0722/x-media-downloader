@@ -1,6 +1,7 @@
 """命令列介面的端對端測試。"""
 
 import json
+import re
 from pathlib import Path
 
 import httpx
@@ -65,6 +66,23 @@ LOOKUP_RESPONSE = {
 
 runner = CliRunner()
 """執行 CLI 的測試工具。"""
+
+_PANEL_NOISE = re.compile(r"\x1b\[[0-9;]*m|[\s│╭╮╰╯─]")
+"""ANSI 色碼、Rich 錯誤框線與空白。"""
+
+
+def _plain(output: str) -> str:
+    """去除色碼、框線與空白，讓斷行位置不影響比對。
+
+    Typer 的錯誤訊息放在 Rich 的框線中，在 GitHub Actions 上會加上色碼並
+    依 80 欄斷行。
+    """
+    return _PANEL_NOISE.sub("", output)
+
+
+def _has_error(output: str, message: str) -> bool:
+    """``output`` 是否包含錯誤訊息 ``message``（忽略色碼、框線與斷行）。"""
+    return _plain(message) in _plain(output)
 
 
 @pytest.fixture(autouse=True)
@@ -267,9 +285,9 @@ def test_download_reads_env_file(
     assert request.headers["Authorization"] == "Bearer from-file"
 
 
-def _write_request(path: Path, body: object) -> Path:
-    """寫出 urls.json（格式同 ``POST /api/jobs`` 的 body）。"""
-    path.write_text(json.dumps(body), "utf-8")
+def _write_urls_file(path: Path, *urls: str) -> Path:
+    """寫出只包含 ``urls`` 陣列的 urls.json。"""
+    path.write_text(json.dumps({"urls": list(urls)}), "utf-8")
     return path
 
 
@@ -278,9 +296,8 @@ def test_download_reads_urls_from_input_file(
     tmp_path: Path, respx_mock: respx.MockRouter
 ) -> None:
     route = respx_mock.get(TWEETS_URL).respond(json={"data": []})
-    urls_file = _write_request(
-        tmp_path / "urls.json",
-        {"urls": ["https://x.com/a/status/100", "200"]},
+    urls_file = _write_urls_file(
+        tmp_path / "urls.json", "https://x.com/a/status/100", "200"
     )
 
     result = runner.invoke(
@@ -293,21 +310,9 @@ def test_download_reads_urls_from_input_file(
 
 
 @pytest.mark.usefixtures("token")
-@pytest.mark.parametrize(
-    ("in_file", "flag", "expected"),
-    [
-        (False, False, False),
-        (True, False, True),
-        (False, True, True),
-        (True, True, True),
-    ],
-)
-def test_include_quoted_from_file_or_flag(
-    tmp_path: Path,
-    respx_mock: respx.MockRouter,
-    in_file: bool,
-    flag: bool,
-    expected: bool,
+@pytest.mark.parametrize("flag", [False, True])
+def test_include_quoted_with_input_file_follows_flag(
+    tmp_path: Path, respx_mock: respx.MockRouter, flag: bool
 ) -> None:
     respx_mock.get(TWEETS_URL).respond(
         json={
@@ -343,25 +348,28 @@ def test_include_quoted_from_file_or_flag(
     photo = respx_mock.get(
         "https://pbs.twimg.com/media/Q?format=jpg&name=orig"
     ).respond(content=b"quoted")
-    urls_file = _write_request(
-        tmp_path / "urls.json", {"urls": ["100"], "include_quoted": in_file}
-    )
+    urls_file = _write_urls_file(tmp_path / "urls.json", "100")
     args = ["download", "-i", str(urls_file), "-o", str(tmp_path / "out")]
     if flag:
         args.append("--include-quoted")
 
     runner.invoke(app, args)
 
-    assert photo.called is expected
+    # urls.json 只有網址；是否下載被引用推文只看 --include-quoted。
+    assert photo.called is flag
 
 
 @pytest.mark.parametrize(
     ("content", "message"),
     [
-        ("not json", "請求內容必須是 JSON"),
-        ('["1"]', "請求內容必須是 JSON 物件"),
+        ("not json", "的內容不正確：必須是 JSON"),
+        ('["1"]', "的內容不正確：必須是 JSON 物件"),
         ('{"urls": []}', "請提供至少一個推文網址（urls）"),
-        ('{"urls": ["1"], "include_quoted": "yes"}', "include_quoted"),
+        (
+            '{"urls": ["1"], "include_quoted": true}',
+            "不支援的欄位：include_quoted（要下載被引用推文請改用"
+            " --include-quoted）",
+        ),
     ],
 )
 def test_download_rejects_invalid_input_file(
@@ -373,14 +381,16 @@ def test_download_rejects_invalid_input_file(
     result = runner.invoke(app, ["download", "--input", str(urls_file)])
 
     assert result.exit_code == 2
-    assert message in result.output
+    assert _has_error(result.output, message)
 
 
 def test_download_requires_urls_or_input_file() -> None:
     result = runner.invoke(app, ["download"])
 
     assert result.exit_code == 2
-    assert "請提供推文網址，或以 --input 指定 urls.json" in result.output
+    assert _has_error(
+        result.output, "請提供推文網址，或以 --input 指定 urls.json"
+    )
 
 
 def test_download_rejects_missing_input_file(tmp_path: Path) -> None:
@@ -397,7 +407,7 @@ def test_download_rejects_invalid_urls() -> None:
     )
 
     assert result.exit_code == 2
-    assert "不是推文網址或 ID" in result.output
+    assert _has_error(result.output, "不是推文網址或 ID")
 
 
 def test_download_rejects_invalid_settings(
