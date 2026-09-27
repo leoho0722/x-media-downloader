@@ -19,6 +19,8 @@ dependencies = [
 # 第二版（AWS Lambda）使用：DynamoDB、S3、SSM 與 Lambda 呼叫。
 aws = [
     "boto3>=1.43.103",
+    # 每日配額依台灣時間換日；確保 Lambda 上有時區資料。
+    "tzdata>=2026.4",
 ]
 
 [project.scripts]

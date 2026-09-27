@@ -20,12 +20,16 @@ from x_media_downloader.serverless.api import (
 from x_media_downloader.serverless.archive import ArchiveStore
 from x_media_downloader.serverless.config import ServerlessSettings
 from x_media_downloader.serverless.jobs import JobRepository, JobStatus
+from x_media_downloader.serverless.usage import UsageRepository
 
 from .conftest import (
     ARCHIVE_BUCKET,
     JOBS_TABLE,
+    OTHER_USER,
     REGION,
     TOKEN_PARAMETER,
+    USAGE_TABLE,
+    USER,
     FakeClock,
 )
 
@@ -64,6 +68,7 @@ def launcher() -> FakeLauncher:
 def dependencies(
     settings: ServerlessSettings,
     repository: JobRepository,
+    usage: UsageRepository,
     archives: ArchiveStore,
     launcher: FakeLauncher,
     clock: FakeClock,
@@ -72,28 +77,40 @@ def dependencies(
     return ApiDependencies(
         settings=settings,
         repository=repository,
+        usage=usage,
         archives=archives,
         launcher=launcher,
         clock=clock,
     )
 
 
-def _post(body: Any, *, raw: str | None = None) -> dict[str, Any]:
+def _request_context(user: str | None) -> dict[str, Any]:
+    """建立 Cognito authorizer 驗證通過後的 ``requestContext``。"""
+    if user is None:
+        return {}
+    return {"authorizer": {"claims": {"sub": user, "email": "a@b.test"}}}
+
+
+def _post(
+    body: Any, *, raw: str | None = None, user: str | None = USER
+) -> dict[str, Any]:
     """建立 ``POST /api/jobs`` 的 API Gateway 事件。"""
     return {
         "httpMethod": "POST",
         "resource": JOBS_RESOURCE,
         "body": raw if raw is not None else json.dumps(body),
         "isBase64Encoded": False,
+        "requestContext": _request_context(user),
     }
 
 
-def _get(job_id: str) -> dict[str, Any]:
+def _get(job_id: str, *, user: str | None = USER) -> dict[str, Any]:
     """建立 ``GET /api/jobs/{job_id}`` 的 API Gateway 事件。"""
     return {
         "httpMethod": "GET",
         "resource": JOB_RESOURCE,
         "pathParameters": {"job_id": job_id},
+        "requestContext": _request_context(user),
     }
 
 
@@ -127,10 +144,17 @@ def test_create_job_stores_job_and_launches_worker(
     assert body["status"] == "pending"
     assert body["tweet_ids"] == ["1", "2"]
     assert body["include_quoted"] is True
+    assert body["quota"] == {
+        "limit": 2,
+        "used": 1,
+        "remaining": 1,
+        "resets_at": "2026-09-28T00:00:00+08:00",
+    }
     assert launcher.launched == [body["job_id"]]
     stored = repository.get(body["job_id"])
     assert stored is not None
     assert stored.tweet_ids == ("1", "2")
+    assert stored.owner == USER
 
 
 def test_create_job_accepts_base64_body(
@@ -196,6 +220,7 @@ def test_create_job_marks_job_failed_when_worker_cannot_start(
     failing = ApiDependencies(
         settings=dependencies.settings,
         repository=dependencies.repository,
+        usage=dependencies.usage,
         archives=dependencies.archives,
         launcher=FakeLauncher(RuntimeError("Lambda 無法呼叫")),
         clock=dependencies.clock,
@@ -207,10 +232,67 @@ def test_create_job_marks_job_failed_when_worker_cannot_start(
     [item] = jobs_table.scan()["Items"]
     assert item["status"] == "failed"
     assert item["error"] == "無法啟動下載工作"
+    # 沒啟動成功的工作不算進每日配額。
+    assert dependencies.usage.consume(USER).used == 1
+
+
+def test_create_job_requires_login(
+    dependencies: ApiDependencies, launcher: FakeLauncher, jobs_table: Any
+) -> None:
+    response = handle_request(_post({"urls": ["1"]}, user=None), dependencies)
+
+    assert response["statusCode"] == 401
+    assert _body(response)["message"] == "請先登入"
+    assert launcher.launched == []
+    assert jobs_table.scan()["Items"] == []
+
+
+def test_create_job_enforces_daily_limit(
+    dependencies: ApiDependencies, launcher: FakeLauncher, jobs_table: Any
+) -> None:
+    for _ in range(2):
+        response = handle_request(_post({"urls": ["1"]}), dependencies)
+        assert response["statusCode"] == 202
+
+    response = handle_request(_post({"urls": ["1"]}), dependencies)
+
+    assert response["statusCode"] == 429
+    body = _body(response)
+    assert body["message"] == "今天已達每日 2 個下載工作的上限，請明天再試。"
+    assert body["quota"] == {
+        "limit": 2,
+        "used": 2,
+        "remaining": 0,
+        "resets_at": "2026-09-28T00:00:00+08:00",
+    }
+    assert len(launcher.launched) == 2
+    assert len(jobs_table.scan()["Items"]) == 2
+
+
+def test_daily_limit_is_per_user(dependencies: ApiDependencies) -> None:
+    for _ in range(2):
+        handle_request(_post({"urls": ["1"]}), dependencies)
+
+    response = handle_request(
+        _post({"urls": ["1"]}, user=OTHER_USER), dependencies
+    )
+
+    assert response["statusCode"] == 202
+    assert _body(response)["quota"]["remaining"] == 1
+
+
+def test_invalid_request_does_not_use_quota(
+    dependencies: ApiDependencies,
+) -> None:
+    handle_request(_post({"urls": ["bad"]}), dependencies)
+
+    assert dependencies.usage.consume(USER).used == 1
 
 
 def test_get_pending_job(dependencies: ApiDependencies) -> None:
-    job = dependencies.repository.create(["1"], include_quoted=False)
+    job = dependencies.repository.create(
+        ["1"], include_quoted=False, owner=USER
+    )
 
     response = handle_request(_get(job.id), dependencies)
 
@@ -223,7 +305,9 @@ def test_get_pending_job(dependencies: ApiDependencies) -> None:
 def test_get_succeeded_job_includes_fresh_download_url(
     dependencies: ApiDependencies,
 ) -> None:
-    job = dependencies.repository.create(["1"], include_quoted=False)
+    job = dependencies.repository.create(
+        ["1"], include_quoted=False, owner=USER
+    )
     dependencies.repository.mark_succeeded(
         job.id, archive_key=f"archives/{job.id}.zip", saved=2
     )
@@ -243,7 +327,9 @@ def test_get_succeeded_job_includes_fresh_download_url(
 def test_get_stale_job_is_reported_as_timed_out(
     dependencies: ApiDependencies, clock: FakeClock
 ) -> None:
-    job = dependencies.repository.create(["1"], include_quoted=False)
+    job = dependencies.repository.create(
+        ["1"], include_quoted=False, owner=USER
+    )
     dependencies.repository.mark_running(job.id)
     clock.advance(961)
 
@@ -256,13 +342,38 @@ def test_get_stale_job_is_reported_as_timed_out(
 def test_get_recent_running_job_is_not_stale(
     dependencies: ApiDependencies, clock: FakeClock
 ) -> None:
-    job = dependencies.repository.create(["1"], include_quoted=False)
+    job = dependencies.repository.create(
+        ["1"], include_quoted=False, owner=USER
+    )
     dependencies.repository.mark_running(job.id)
     clock.advance(900)
 
     body = _body(handle_request(_get(job.id), dependencies))
 
     assert body["status"] == "running"
+
+
+def test_get_requires_login(dependencies: ApiDependencies) -> None:
+    job = dependencies.repository.create(
+        ["1"], include_quoted=False, owner=USER
+    )
+
+    response = handle_request(_get(job.id, user=None), dependencies)
+
+    assert response["statusCode"] == 401
+
+
+def test_get_other_users_job_returns_404(
+    dependencies: ApiDependencies,
+) -> None:
+    job = dependencies.repository.create(
+        ["1"], include_quoted=False, owner=USER
+    )
+
+    response = handle_request(_get(job.id, user=OTHER_USER), dependencies)
+
+    assert response["statusCode"] == 404
+    assert _body(response)["message"] == "找不到此下載工作"
 
 
 @pytest.mark.parametrize("job_id", ["0" * 32, "not-a-job", "../../etc"])
@@ -275,9 +386,35 @@ def test_get_unknown_job_returns_404(
     assert _body(response)["message"] == "找不到此下載工作"
 
 
+def test_get_quota(dependencies: ApiDependencies) -> None:
+    handle_request(_post({"urls": ["1"]}), dependencies)
+    event = {
+        "httpMethod": "GET",
+        "resource": "/api/quota",
+        "requestContext": _request_context(USER),
+    }
+
+    response = handle_request(event, dependencies)
+
+    assert response["statusCode"] == 200
+    assert _body(response) == {
+        "limit": 2,
+        "used": 1,
+        "remaining": 1,
+        "resets_at": "2026-09-28T00:00:00+08:00",
+    }
+    # 查詢不會用掉配額。
+    assert _body(handle_request(event, dependencies))["used"] == 1
+
+
 def test_unknown_route_returns_404(dependencies: ApiDependencies) -> None:
     response = handle_request(
-        {"httpMethod": "DELETE", "resource": JOBS_RESOURCE}, dependencies
+        {
+            "httpMethod": "DELETE",
+            "resource": JOBS_RESOURCE,
+            "requestContext": _request_context(USER),
+        },
+        dependencies,
     )
 
     assert response["statusCode"] == 404
@@ -304,14 +441,16 @@ def test_lambda_worker_launcher_invokes_asynchronously() -> None:
 def test_handler_wires_aws_resources(
     monkeypatch: pytest.MonkeyPatch,
     jobs_table: Any,
+    usage_table: Any,
     s3_client: Any,
 ) -> None:
     monkeypatch.setenv("XMD_JOBS_TABLE", JOBS_TABLE)
     monkeypatch.setenv("XMD_ARCHIVE_BUCKET", ARCHIVE_BUCKET)
+    monkeypatch.setenv("XMD_USAGE_TABLE", USAGE_TABLE)
     monkeypatch.setenv("XMD_X_API_BEARER_TOKEN_PARAMETER", TOKEN_PARAMETER)
     monkeypatch.setenv("XMD_WORKER_FUNCTION", "xmd-worker")
     aws.reset()
-    job = aws.job_repository().create(["1"], include_quoted=False)
+    job = aws.job_repository().create(["1"], include_quoted=False, owner=USER)
 
     response = handler(_get(job.id), None)
 
@@ -324,6 +463,7 @@ def test_handler_requires_worker_function(
 ) -> None:
     monkeypatch.setenv("XMD_JOBS_TABLE", JOBS_TABLE)
     monkeypatch.setenv("XMD_ARCHIVE_BUCKET", ARCHIVE_BUCKET)
+    monkeypatch.setenv("XMD_USAGE_TABLE", USAGE_TABLE)
     monkeypatch.setenv("XMD_X_API_BEARER_TOKEN_PARAMETER", TOKEN_PARAMETER)
     monkeypatch.delenv("XMD_WORKER_FUNCTION", raising=False)
     aws.reset()
@@ -342,7 +482,9 @@ def test_create_job_is_logged(
     [record] = [r for r in caplog.records if r.name == "xmd.api"]
     assert record.getMessage() == "已建立下載工作"
     assert record_fields(record) == {
+        "user": USER,
         "job_id": _body(response)["job_id"],
         "tweets": 2,
         "include_quoted": False,
+        "remaining": 1,
     }

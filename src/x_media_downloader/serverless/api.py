@@ -5,8 +5,11 @@
 - ``POST /api/jobs``：建立下載工作，body 為
   ``{"urls": ["https://x.com/..."], "include_quoted": false}``。
 - ``GET /api/jobs/{job_id}``：查詢工作狀態；完成後附上 zip 下載連結。
+- ``GET /api/quota``：查詢今天剩餘的下載工作數量。
 
-API Key 驗證與限流由 API Gateway 的 Usage Plan 處理。
+登入驗證由 API Gateway 的 Cognito authorizer 處理，使用者身分從
+``requestContext.authorizer.claims`` 取得；每人只能查詢自己的工作，
+且每日可建立的工作數量有上限。
 """
 
 import base64
@@ -28,6 +31,10 @@ from x_media_downloader.serverless.jobs import (
     JobRepository,
     JobStatus,
     utc_now,
+)
+from x_media_downloader.serverless.usage import (
+    QuotaExceededError,
+    UsageRepository,
 )
 from x_media_downloader.tweet_url import parse_tweet_ids
 
@@ -87,6 +94,9 @@ class ApiDependencies:
     repository: JobRepository
     """下載工作的儲存庫。"""
 
+    usage: UsageRepository
+    """每人每日用量的儲存庫。"""
+
     archives: ArchiveStore
     """zip 檔的儲存空間，用來簽發下載連結。"""
 
@@ -121,6 +131,7 @@ def handler(event: Mapping[str, Any], context: object) -> Response:
     dependencies = ApiDependencies(
         settings=config,
         repository=aws.job_repository(),
+        usage=aws.usage_repository(),
         archives=aws.archive_store(),
         launcher=LambdaWorkerLauncher(
             aws.lambda_client(), config.worker_function
@@ -133,27 +144,45 @@ def handler(event: Mapping[str, Any], context: object) -> Response:
 def handle_request(
     event: Mapping[str, Any], dependencies: ApiDependencies
 ) -> Response:
-    """依 HTTP 方法與路徑分派請求。"""
+    """確認使用者身分後，依 HTTP 方法與路徑分派請求。"""
     method, resource = event.get("httpMethod"), event.get("resource")
-    logger.debug("收到 API 請求", method=method, resource=resource)
-    try:
-        match (method, resource):
-            case ("POST", "/api/jobs"):
-                return _create_job(event, dependencies)
-            case ("GET", "/api/jobs/{job_id}"):
-                return _get_job(event, dependencies)
-            case _:
-                logger.warning(
-                    "找不到 API 路徑", method=method, resource=resource
-                )
-                return _response(404, {"message": "找不到此 API 路徑"})
-    except BadRequestError as exc:
-        logger.warning("請求內容不正確", reason=str(exc))
-        return _response(400, {"message": str(exc), **exc.details})
+    user = _user_id(event)
+    if user is None:
+        # 正常情況下 Cognito authorizer 會先擋下未登入的請求。
+        logger.warning("請求沒有使用者身分", method=method, resource=resource)
+        return _response(401, {"message": "請先登入"})
+
+    with log_context(user=user):
+        logger.debug("收到 API 請求", method=method, resource=resource)
+        try:
+            match (method, resource):
+                case ("POST", "/api/jobs"):
+                    return _create_job(event, dependencies, user)
+                case ("GET", "/api/jobs/{job_id}"):
+                    return _get_job(event, dependencies, user)
+                case ("GET", "/api/quota"):
+                    quota = dependencies.usage.current(user)
+                    return _response(200, quota.to_payload())
+                case _:
+                    logger.warning(
+                        "找不到 API 路徑", method=method, resource=resource
+                    )
+                    return _response(404, {"message": "找不到此 API 路徑"})
+        except BadRequestError as exc:
+            logger.warning("請求內容不正確", reason=str(exc))
+            return _response(400, {"message": str(exc), **exc.details})
+
+
+def _user_id(event: Mapping[str, Any]) -> str | None:
+    """從 Cognito authorizer 的 claims 取出使用者 ID（``sub``）。"""
+    context = event.get("requestContext") or {}
+    claims = (context.get("authorizer") or {}).get("claims") or {}
+    sub = claims.get("sub")
+    return sub if isinstance(sub, str) and sub else None
 
 
 def _create_job(
-    event: Mapping[str, Any], dependencies: ApiDependencies
+    event: Mapping[str, Any], dependencies: ApiDependencies, user: str
 ) -> Response:
     """建立下載工作並啟動 Worker，回應 HTTP 202。"""
     body = _json_body(event)
@@ -176,33 +205,44 @@ def _create_job(
     if len(tweet_ids) > limit:
         raise BadRequestError(f"每個工作最多 {limit} 則推文")
 
+    try:
+        quota = dependencies.usage.consume(user)
+    except QuotaExceededError as exc:
+        logger.warning("已達每日下載工作上限", limit=exc.quota.limit)
+        return _response(
+            429, {"message": str(exc), "quota": exc.quota.to_payload()}
+        )
+
     job = dependencies.repository.create(
-        tweet_ids, include_quoted=include_quoted
+        tweet_ids, include_quoted=include_quoted, owner=user
     )
     try:
         dependencies.launcher.launch(job.id)
     except Exception:
         logger.exception("無法啟動下載工作", job_id=job.id)
         dependencies.repository.mark_failed(job.id, "無法啟動下載工作")
+        dependencies.usage.refund(user)
         return _response(500, {"message": "無法啟動下載工作，請稍後再試"})
     logger.info(
         "已建立下載工作",
         job_id=job.id,
         tweets=len(tweet_ids),
         include_quoted=include_quoted,
+        remaining=quota.remaining,
     )
-    return _response(202, _job_payload(job))
+    return _response(202, {**_job_payload(job), "quota": quota.to_payload()})
 
 
 def _get_job(
-    event: Mapping[str, Any], dependencies: ApiDependencies
+    event: Mapping[str, Any], dependencies: ApiDependencies, user: str
 ) -> Response:
     """回應工作狀態；成功的工作會附上新簽發的 zip 下載連結。"""
     job_id = (event.get("pathParameters") or {}).get("job_id", "")
     job = None
     if JOB_ID_PATTERN.fullmatch(job_id):
         job = dependencies.repository.get(job_id)
-    if job is None:
+    # 別人的工作一律當作不存在，不透露它是否存在。
+    if job is None or job.owner != user:
         logger.info("找不到下載工作", job_id=job_id)
         return _response(404, {"message": "找不到此下載工作"})
     logger.debug("查詢下載工作", job_id=job.id, status=job.status.value)

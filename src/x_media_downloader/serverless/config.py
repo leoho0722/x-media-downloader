@@ -1,6 +1,8 @@
 """Lambda 執行期設定，由 SAM template 以環境變數提供。"""
 
-from pydantic import Field
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import Field, field_validator
 from pydantic_settings import SettingsConfigDict
 
 from x_media_downloader.config import Settings
@@ -22,6 +24,15 @@ class ServerlessSettings(Settings):
 
     archive_bucket: str
     """存放 zip 檔的 S3 bucket 名稱（``XMD_ARCHIVE_BUCKET``）。"""
+
+    usage_table: str
+    """記錄每人每日用量的 DynamoDB 資料表名稱（``XMD_USAGE_TABLE``）。"""
+
+    daily_job_limit: int = Field(default=20, ge=1)
+    """每人每日可建立的下載工作數量（``XMD_DAILY_JOB_LIMIT``）。"""
+
+    quota_timezone: str = "Asia/Taipei"
+    """判斷每日配額換日的時區（``XMD_QUOTA_TIMEZONE``）。"""
 
     x_api_bearer_token_parameter: str
     """存放 Bearer Token 的 SSM 參數名稱。
@@ -52,3 +63,13 @@ class ServerlessSettings(Settings):
 
     預設為 Worker 的 15 分鐘上限再加 1 分鐘。
     """
+
+    @field_validator("quota_timezone")
+    @classmethod
+    def _check_timezone(cls, value: str) -> str:
+        """確認時區是有效的 IANA 名稱，避免到第一次建立工作時才出錯。"""
+        try:
+            ZoneInfo(value)
+        except (ValueError, ZoneInfoNotFoundError) as exc:
+            raise ValueError(f"不是有效的時區：{value}") from exc
+        return value

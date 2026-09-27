@@ -56,6 +56,9 @@ class Job:
     expires_at: datetime
     """紀錄到期時間（UTC），到期後由 DynamoDB TTL 刪除。"""
 
+    owner: str
+    """建立工作的使用者（Cognito 的 ``sub``）；只有本人可以查詢。"""
+
     archive_key: str | None = None
     """zip 檔在 S3 的物件鍵；只有成功的工作才有值。"""
 
@@ -106,7 +109,9 @@ class JobRepository:
         self._retention = retention
         self._clock = clock
 
-    def create(self, tweet_ids: Sequence[str], *, include_quoted: bool) -> Job:
+    def create(
+        self, tweet_ids: Sequence[str], *, include_quoted: bool, owner: str
+    ) -> Job:
         """建立狀態為 :attr:`JobStatus.PENDING` 的新工作。"""
         now = self._clock()
         job = Job(
@@ -117,6 +122,7 @@ class JobRepository:
             created_at=now,
             updated_at=now,
             expires_at=now + self._retention,
+            owner=owner,
         )
         self._table.put_item(
             Item=_to_item(job),
@@ -238,6 +244,7 @@ def _to_item(job: Job) -> dict[str, Any]:
         "created_at": job.created_at.isoformat(),
         "updated_at": job.updated_at.isoformat(),
         "expires_at": int(job.expires_at.timestamp()),
+        "owner": job.owner,
         "archive_key": job.archive_key,
         "saved": job.saved,
         "failures": [
@@ -258,6 +265,7 @@ def _from_item(item: Mapping[str, Any]) -> Job:
         created_at=datetime.fromisoformat(item["created_at"]),
         updated_at=datetime.fromisoformat(item["updated_at"]),
         expires_at=datetime.fromtimestamp(int(item["expires_at"]), tz=UTC),
+        owner=item.get("owner", ""),
         archive_key=item.get("archive_key"),
         saved=int(item.get("saved", 0)),
         failures=tuple(

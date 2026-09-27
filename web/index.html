@@ -4,17 +4,16 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light dark">
+    <!-- 登入 token 存在 localStorage，因此只允許載入本站的程式與樣式。 -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://*.amazoncognito.com; object-src 'none'; base-uri 'none'; form-action 'self'">
+    <meta name="referrer" content="no-referrer">
     <title>X 媒體下載器</title>
-    <script>
-      // 在樣式載入前套用系統主題，避免深色模式先閃出淺色畫面。
-      if (window.matchMedia("(prefers-color-scheme: dark)").matches) {
-        document.documentElement.dataset.theme = "dark";
-      }
-    </script>
+    <script src="theme.js"></script>
     <link rel="stylesheet" href="vendor/leokit/tokens.css">
     <link rel="stylesheet" href="vendor/leokit/leokit.css">
     <link rel="stylesheet" href="style.css">
     <script src="vendor/leokit/leokit.iife.js" defer></script>
+    <script src="auth.js" defer></script>
     <script src="app.js" defer></script>
   </head>
   <body class="body">

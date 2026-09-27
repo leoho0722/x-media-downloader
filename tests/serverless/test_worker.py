@@ -25,7 +25,14 @@ from x_media_downloader.serverless.worker import (
     process_job,
 )
 
-from .conftest import ARCHIVE_BUCKET, JOBS_TABLE, REGION, TOKEN_PARAMETER
+from .conftest import (
+    ARCHIVE_BUCKET,
+    JOBS_TABLE,
+    REGION,
+    TOKEN_PARAMETER,
+    USAGE_TABLE,
+    USER,
+)
 
 TWEETS_URL = f"{DEFAULT_BASE_URL}/tweets"
 """``GET /2/tweets`` 的完整網址。"""
@@ -107,7 +114,7 @@ async def test_process_job_uploads_zip_of_highest_quality_media(
     api = respx_mock.get(TWEETS_URL).respond(json=LOOKUP_RESPONSE)
     respx_mock.get(PHOTO_URL).respond(content=b"photo")
     respx_mock.get(VIDEO_URL).respond(content=b"video")
-    job = repository.create(["100"], include_quoted=False)
+    job = repository.create(["100"], include_quoted=False, owner=USER)
 
     await _process(
         job.id,
@@ -146,7 +153,7 @@ async def test_process_job_records_partial_failures(
     )
     respx_mock.get(PHOTO_URL).respond(content=b"photo")
     respx_mock.get(VIDEO_URL).respond(status_code=403)
-    job = repository.create(["100", "404"], include_quoted=False)
+    job = repository.create(["100", "404"], include_quoted=False, owner=USER)
 
     await _process(
         job.id,
@@ -177,7 +184,7 @@ async def test_process_job_fails_when_nothing_is_downloaded(
     respx_mock.get(TWEETS_URL).respond(
         json={"data": [{"id": "100", "author_id": "1"}]}
     )
-    job = repository.create(["100"], include_quoted=False)
+    job = repository.create(["100"], include_quoted=False, owner=USER)
 
     await _process(
         job.id,
@@ -203,7 +210,7 @@ async def test_process_job_records_provider_errors(
     respx_mock: respx.MockRouter,
 ) -> None:
     respx_mock.get(TWEETS_URL).respond(401, json={"title": "Unauthorized"})
-    job = repository.create(["100"], include_quoted=False)
+    job = repository.create(["100"], include_quoted=False, owner=USER)
 
     await _process(
         job.id,
@@ -226,7 +233,7 @@ async def test_process_job_marks_unexpected_errors_and_reraises(
     archives: ArchiveStore,
     tmp_path: Path,
 ) -> None:
-    job = repository.create(["100"], include_quoted=False)
+    job = repository.create(["100"], include_quoted=False, owner=USER)
 
     def broken_token() -> str:
         raise RuntimeError("SSM 無法連線")
@@ -255,7 +262,7 @@ async def test_process_job_skips_jobs_already_started(
     respx_mock: respx.MockRouter,
 ) -> None:
     api = respx_mock.get(TWEETS_URL).respond(json=LOOKUP_RESPONSE)
-    job = repository.create(["100"], include_quoted=False)
+    job = repository.create(["100"], include_quoted=False, owner=USER)
     repository.mark_running(job.id)
 
     await _process(
@@ -301,13 +308,16 @@ def test_handler_reads_token_from_ssm(
     )
     monkeypatch.setenv("XMD_JOBS_TABLE", JOBS_TABLE)
     monkeypatch.setenv("XMD_ARCHIVE_BUCKET", ARCHIVE_BUCKET)
+    monkeypatch.setenv("XMD_USAGE_TABLE", USAGE_TABLE)
     monkeypatch.setenv("XMD_X_API_BEARER_TOKEN_PARAMETER", TOKEN_PARAMETER)
     monkeypatch.setenv("AWS_LAMBDA_FUNCTION_NAME", "xmd-worker")
     aws.reset()
     api = respx_mock.get(TWEETS_URL).respond(json=LOOKUP_RESPONSE)
     respx_mock.get(PHOTO_URL).respond(content=b"photo")
     respx_mock.get(VIDEO_URL).respond(content=b"video")
-    job = aws.job_repository().create(["100"], include_quoted=False)
+    job = aws.job_repository().create(
+        ["100"], include_quoted=False, owner=USER
+    )
 
     handler({"job_id": job.id}, SimpleNamespace(aws_request_id="req-1"))
 

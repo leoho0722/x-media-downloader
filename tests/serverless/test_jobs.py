@@ -8,18 +8,19 @@ import pytest
 from x_media_downloader.models import FetchFailure
 from x_media_downloader.serverless.jobs import JobRepository, JobStatus
 
-from .conftest import NOW, FakeClock
+from .conftest import NOW, USER, FakeClock
 
 
 def test_create_and_get_round_trip(
     repository: JobRepository, jobs_table: Any
 ) -> None:
-    job = repository.create(["1", "2"], include_quoted=True)
+    job = repository.create(["1", "2"], include_quoted=True, owner=USER)
 
     assert len(job.id) == 32
     assert job.status is JobStatus.PENDING
     assert job.created_at == job.updated_at == NOW
     assert job.expires_at == NOW + timedelta(days=1)
+    assert job.owner == USER
     assert repository.get(job.id) == job
     # TTL 屬性必須是 epoch 秒數。
     item = jobs_table.get_item(Key={"job_id": job.id})["Item"]
@@ -33,7 +34,7 @@ def test_get_returns_none_for_missing_job(repository: JobRepository) -> None:
 def test_mark_running_only_once(
     repository: JobRepository, clock: FakeClock
 ) -> None:
-    job = repository.create(["1"], include_quoted=False)
+    job = repository.create(["1"], include_quoted=False, owner=USER)
     clock.advance(5)
 
     assert repository.mark_running(job.id)
@@ -50,7 +51,7 @@ def test_mark_running_rejects_missing_job(repository: JobRepository) -> None:
 
 
 def test_mark_succeeded_records_results(repository: JobRepository) -> None:
-    job = repository.create(["1", "2"], include_quoted=False)
+    job = repository.create(["1", "2"], include_quoted=False, owner=USER)
 
     repository.mark_succeeded(
         job.id,
@@ -71,7 +72,7 @@ def test_mark_succeeded_records_results(repository: JobRepository) -> None:
 
 
 def test_mark_failed_records_error(repository: JobRepository) -> None:
-    job = repository.create(["1"], include_quoted=False)
+    job = repository.create(["1"], include_quoted=False, owner=USER)
 
     repository.mark_failed(job.id, "認證失敗")
 

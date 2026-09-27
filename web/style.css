@@ -72,8 +72,43 @@ body {
 }
 
 .page-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-8);
+}
+
+.page-note p {
   margin: 0;
   color: var(--text-tertiary);
+}
+
+.page-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--spacing-12);
+  padding: var(--spacing-48) 0;
+  color: var(--text-secondary);
+}
+
+.page-loading p {
+  margin: 0;
+}
+
+/* 電子郵件可能很長：在窄螢幕上截斷，避免擠掉登出按鈕。 */
+.account {
+  min-width: 0;
+  max-width: 40vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.quota {
+  color: var(--text-secondary);
 }
 
 .noscript {

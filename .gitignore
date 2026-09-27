@@ -219,3 +219,6 @@ __marimo__/
 
 # AWS SAM 建置產物
 .aws-sam/
+
+# 部署時由 scripts/deploy.sh 產生的 Web 登入設定
+web/config.json

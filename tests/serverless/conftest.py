@@ -3,6 +3,7 @@
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import boto3
 import pytest
@@ -13,6 +14,7 @@ from x_media_downloader.serverless.archive import ArchiveStore
 from x_media_downloader.serverless.aws import S3_CONFIG
 from x_media_downloader.serverless.config import ServerlessSettings
 from x_media_downloader.serverless.jobs import JobRepository
+from x_media_downloader.serverless.usage import UsageRepository
 
 REGION = "ap-northeast-1"
 """測試使用的 AWS 區域。"""
@@ -22,6 +24,18 @@ JOBS_TABLE = "xmd-jobs"
 
 ARCHIVE_BUCKET = "xmd-archives"
 """測試用的 S3 bucket 名稱。"""
+
+USAGE_TABLE = "xmd-usage"
+"""測試用的每日用量 DynamoDB 資料表名稱。"""
+
+USER = "user-1"
+"""測試用的使用者 ID（Cognito 的 sub）。"""
+
+OTHER_USER = "user-2"
+"""另一位測試用的使用者 ID。"""
+
+TAIPEI = ZoneInfo("Asia/Taipei")
+"""每日配額使用的時區。"""
 
 TOKEN_PARAMETER = "/x-media-downloader/x-api-bearer-token"
 """測試用的 SSM 參數名稱。"""
@@ -84,6 +98,20 @@ def jobs_table(aws_environment: None) -> Any:
 
 
 @pytest.fixture
+def usage_table(aws_environment: None) -> Any:
+    """建立與 SAM template 相同結構的每日用量資料表。"""
+    dynamodb = boto3.resource("dynamodb", region_name=REGION)
+    return dynamodb.create_table(
+        TableName=USAGE_TABLE,
+        KeySchema=[{"AttributeName": "usage_key", "KeyType": "HASH"}],
+        AttributeDefinitions=[
+            {"AttributeName": "usage_key", "AttributeType": "S"}
+        ],
+        BillingMode="PAY_PER_REQUEST",
+    )
+
+
+@pytest.fixture
 def s3_client(aws_environment: None) -> Any:
     """建立測試用的 bucket，並回傳 S3 client。"""
     client = boto3.client("s3", region_name=REGION, config=S3_CONFIG)
@@ -107,6 +135,12 @@ def repository(jobs_table: Any, clock: FakeClock) -> JobRepository:
 
 
 @pytest.fixture
+def usage(usage_table: Any, clock: FakeClock) -> UsageRepository:
+    """回傳每日上限為 2 的用量儲存庫，方便測試達到上限。"""
+    return UsageRepository(usage_table, limit=2, timezone=TAIPEI, clock=clock)
+
+
+@pytest.fixture
 def archives(s3_client: Any) -> ArchiveStore:
     """回傳使用 moto bucket 的 zip 儲存空間。"""
     return ArchiveStore(s3_client, ARCHIVE_BUCKET)
@@ -118,6 +152,7 @@ def settings() -> ServerlessSettings:
     return ServerlessSettings(
         jobs_table=JOBS_TABLE,
         archive_bucket=ARCHIVE_BUCKET,
+        usage_table=USAGE_TABLE,
         x_api_bearer_token_parameter=TOKEN_PARAMETER,
         worker_function="xmd-worker",
         retries=0,

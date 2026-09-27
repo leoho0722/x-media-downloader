@@ -6,8 +6,14 @@ const LK = window.LeoKit;
 /** 建立與查詢下載工作的 API 路徑（經 CloudFront 轉送到 API Gateway）。 */
 const JOBS_API = "/api/jobs";
 
-/** 在 localStorage 保存 API Key 時使用的鍵。 */
-const API_KEY_STORAGE_KEY = "xmd.apiKey";
+/** 查詢今天剩餘配額的 API 路徑。 */
+const QUOTA_API = "/api/quota";
+
+/** 登入、登出後導回的網址；需與 Cognito app client 的 callback URL 一致。 */
+const REDIRECT_URI = `${window.location.origin}/`;
+
+/** 在 localStorage 記錄「不再顯示 passkey 提示」時使用的鍵。 */
+const PASSKEY_TIP_STORAGE_KEY = "xmd.passkeyTipDismissed";
 
 /** 每個工作最多可包含的推文數，需與後端設定一致。 */
 const MAX_URLS = 20;
@@ -15,7 +21,7 @@ const MAX_URLS = 20;
 /** 第一次輪詢前等待的毫秒數；之後每次增加相同間隔。 */
 const POLL_STEP_MS = 2000;
 
-/** 輪詢間隔上限（毫秒），避免耗盡每日 API 配額。 */
+/** 輪詢間隔上限（毫秒），避免觸發 API 的流量限制。 */
 const POLL_MAX_INTERVAL_MS = 10000;
 
 /** 放棄輪詢前的最長等待時間（毫秒），略長於 Worker 的 15 分鐘上限。 */
@@ -42,19 +48,36 @@ const timeFormat = new Intl.DateTimeFormat("zh-TW", {
   hourCycle: "h23",
 });
 
+/** 顯示配額重置時間用的格式（含日期）。 */
+const resetFormat = new Intl.DateTimeFormat("zh-TW", {
+  month: "numeric",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+/**
+ * 登入狀態；頁面初始化後才會有值。
+ * @type {null | CognitoAuth}
+ */
+let auth = null;
+
 /** API 回應錯誤。 */
 class ApiError extends Error {
   /**
    * @param {number} status HTTP 狀態碼。
    * @param {string} message 伺服器回傳或依狀態碼產生的錯誤訊息。
-   * @param {string[]} invalid 伺服器指出的無效推文網址。
+   * @param {any} [data] 回應的 JSON 內容。
    */
-  constructor(status, message, invalid) {
+  constructor(status, message, data) {
     super(message);
     /** HTTP 狀態碼。 */
     this.status = status;
     /** 伺服器指出的無效推文網址。 */
-    this.invalid = invalid;
+    this.invalid = Array.isArray(data?.invalid) ? data.invalid : [];
+    /** 每日配額用完時，伺服器回傳的配額狀態。 */
+    this.quota = data?.quota ?? null;
   }
 }
 
@@ -111,21 +134,6 @@ class FieldSlot {
 }
 
 /**
- * 讀寫 localStorage；瀏覽器封鎖儲存空間時不影響頁面運作。
- * @param {() => T} action 要執行的動作。
- * @param {T} fallback 失敗時的回傳值。
- * @returns {T}
- * @template T
- */
-function safeStorage(action, fallback) {
-  try {
-    return action();
-  } catch {
-    return fallback;
-  }
-}
-
-/**
  * 把輸入內容拆成推文網址清單（每行一個，忽略空行）。
  * @param {string} text 使用者輸入的內容。
  * @returns {string[]}
@@ -145,33 +153,50 @@ function parseUrls(text) {
  */
 function errorMessage(status, data) {
   if (status === 403) {
-    return "API Key 不正確或已失效，請確認後重新輸入。";
+    return "伺服器拒絕這個請求，請重新整理頁面後再試。";
   }
-  if (status === 429) {
-    return "請求太頻繁或已達今日配額，請稍後再試。";
+  if (status === 429 && !data?.message) {
+    return "請求太頻繁，請稍後再試。";
   }
   return data?.message ?? `伺服器發生錯誤（HTTP ${status}），請稍後再試。`;
 }
 
 /**
- * 呼叫 API 並回傳 JSON 內容。
+ * 帶著 ID token 呼叫 API 並回傳 JSON 內容。
+ *
+ * 收到 401 時先換新 token 再重試一次；仍然 401 表示登入已失效。
  * @param {string} method HTTP 方法。
  * @param {string} path API 路徑。
- * @param {string} apiKey API Key。
  * @param {object} [body] 請求內容。
  * @returns {Promise<any>}
  */
-async function callApi(method, path, apiKey, body) {
-  let response;
-  try {
-    response = await fetch(path, {
+async function callApi(method, path, body) {
+  const send = async () =>
+    fetch(path, {
       method,
-      headers: { "Content-Type": "application/json", "x-api-key": apiKey },
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: await auth.idToken(),
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
       cache: "no-store",
     });
-  } catch {
-    throw new ApiError(0, "無法連線到伺服器，請檢查網路後再試一次。", []);
+  let response;
+  try {
+    response = await send();
+    if (response.status === 401) {
+      await auth.refresh();
+      response = await send();
+    }
+  } catch (error) {
+    if (error instanceof AuthError) {
+      throw error;
+    }
+    throw new ApiError(0, "無法連線到伺服器，請檢查網路後再試一次。");
+  }
+  if (response.status === 401) {
+    auth.clear();
+    throw new AuthError("登入已過期，請重新登入。", { expired: true });
   }
   let data = null;
   try {
@@ -180,11 +205,10 @@ async function callApi(method, path, apiKey, body) {
     // 回應不是 JSON（例如 CloudFront 錯誤頁），交由狀態碼判斷。
   }
   if (!response.ok) {
-    const invalid = Array.isArray(data?.invalid) ? data.invalid : [];
     throw new ApiError(
       response.status,
       errorMessage(response.status, data),
-      invalid,
+      data,
     );
   }
   return data;
@@ -236,25 +260,22 @@ const ui = {
     placeholder: "例：https://x.com/someone/status/1234567890123456789",
     help: `每行一個推文網址或 ID，最多 ${MAX_URLS} 則。`,
   }),
-  /** API Key 欄位。 */
-  apiKey: new FieldSlot({
-    id: "api-key",
-    label: "API Key",
-    type: "password",
-    help: "由部署這個服務的人提供，只會送到本站的 API。",
-  }),
   /** 「一併下載被引用推文的媒體」勾選框。 */
   includeQuoted: LK.Checkbox({
     label: "一併下載被引用推文的媒體",
     description: "被引用推文的媒體會存放在原作者的資料夾。",
     checked: false,
   }),
-  /** 「在此瀏覽器記住 API Key」開關；切換後立即生效。 */
-  rememberKey: null,
   /** 送出表單的按鈕。 */
   submit: LK.Button({ label: "開始下載", type: "submit" }),
   /** 表單層級提示（Banner）的位置。 */
   formBanner: LK.h("div", { class: "form-banner" }),
+  /** 今天剩餘配額的說明。 */
+  quota: LK.h("span", { id: "quota", class: "quota footnote tabular" }),
+  /** 頁首的位置；登入狀態改變時重建。 */
+  appBar: LK.h("div"),
+  /** 主要內容的位置；依登入狀態切換。 */
+  main: LK.h("main", { class: "page lk-stack lk-stack--loose" }),
   /** 下載工作卡片。 */
   jobCard: null,
   /** 工作狀態 Badge 的位置。 */
@@ -286,21 +307,6 @@ function applyTheme() {
   for (const card of ui.cards) {
     card.classList.toggle("lk-card--flat", theme === "dark");
   }
-}
-
-/**
- * 保存或清除 API Key，依「記住 API Key」開關決定。
- * @param {boolean} remember 是否記住。
- */
-function persistApiKey(remember) {
-  safeStorage(() => {
-    const key = ui.apiKey.value.trim();
-    if (remember && key) {
-      localStorage.setItem(API_KEY_STORAGE_KEY, key);
-    } else if (!remember) {
-      localStorage.removeItem(API_KEY_STORAGE_KEY);
-    }
-  }, undefined);
 }
 
 /**
@@ -362,11 +368,10 @@ function setSubmitPrimary(primary) {
 
 /**
  * 驗證表單，有錯誤時在欄位上顯示並把焦點移到第一個錯誤欄位。
- * @returns {null | {urls: string[], apiKey: string}} 驗證通過的內容。
+ * @returns {null | {urls: string[]}} 驗證通過的內容。
  */
 function validateForm() {
   const urls = parseUrls(ui.urls.value);
-  const apiKey = ui.apiKey.value.trim();
 
   let urlsError = "";
   if (urls.length === 0) {
@@ -374,16 +379,44 @@ function validateForm() {
   } else if (urls.length > MAX_URLS) {
     urlsError = `一次最多 ${MAX_URLS} 則推文，請分批下載。`;
   }
-  const keyError = apiKey ? "" : "還沒有輸入 API Key，請貼上取得的金鑰。";
 
   ui.urls.setError(urlsError);
-  ui.apiKey.setError(keyError);
-  const invalid = [ui.urls, ui.apiKey].find((field) => field.error);
-  if (invalid) {
-    invalid.input.focus();
+  if (urlsError) {
+    ui.urls.input.focus();
     return null;
   }
-  return { urls, apiKey };
+  return { urls };
+}
+
+/**
+ * 顯示今天剩餘的配額。
+ * @param {any} quota API 回傳的配額狀態；無法取得時為 `null`。
+ */
+function renderQuota(quota) {
+  if (!quota || !Number.isFinite(quota.remaining)) {
+    ui.quota.textContent = "";
+    return;
+  }
+  if (quota.remaining > 0) {
+    ui.quota.textContent = `今天還可以建立 ${quota.remaining} 個下載工作`;
+    return;
+  }
+  const resetsAt = new Date(quota.resets_at);
+  ui.quota.textContent = Number.isNaN(resetsAt.getTime())
+    ? "今天的下載工作已用完"
+    : `今天的下載工作已用完，${resetFormat.format(resetsAt)} 重置`;
+}
+
+/** 向伺服器查詢今天剩餘的配額；失敗時只清空顯示，不影響其他操作。 */
+async function refreshQuota() {
+  try {
+    renderQuota(await callApi("GET", QUOTA_API));
+  } catch (error) {
+    renderQuota(null);
+    if (error instanceof AuthError && error.expired) {
+      showSignedOut(error.message);
+    }
+  }
 }
 
 /**
@@ -562,10 +595,9 @@ function renderJob(job) {
 /**
  * 輪詢工作直到結束；間隔逐次拉長以節省 API 配額。
  * @param {string} jobId 工作 ID。
- * @param {string} apiKey API Key。
  * @returns {Promise<any>} 結束時的工作內容。
  */
-async function waitForJob(jobId, apiKey) {
+async function waitForJob(jobId) {
   const deadline = Date.now() + POLL_TIMEOUT_MS;
   let interval = POLL_STEP_MS;
   while (Date.now() < deadline) {
@@ -573,7 +605,7 @@ async function waitForJob(jobId, apiKey) {
     interval = Math.min(interval + POLL_STEP_MS, POLL_MAX_INTERVAL_MS);
     let job;
     try {
-      job = await callApi("GET", `${JOBS_API}/${jobId}`, apiKey);
+      job = await callApi("GET", `${JOBS_API}/${jobId}`);
     } catch (error) {
       if (error instanceof ApiError && error.status === 429) {
         // 被限流時稍後重試，而不是讓整個工作失敗。
@@ -588,7 +620,7 @@ async function waitForJob(jobId, apiKey) {
       return job;
     }
   }
-  throw new ApiError(0, "等待逾時，請重新整理頁面後再試一次。", []);
+  throw new ApiError(0, "等待逾時，請重新整理頁面後再試一次。");
 }
 
 /**
@@ -598,13 +630,15 @@ async function waitForJob(jobId, apiKey) {
  */
 function showError(error, jobCreated) {
   stopProgress();
+  if (error instanceof AuthError && error.expired) {
+    showSignedOut(error.message);
+    return;
+  }
   if (!jobCreated) {
     ui.jobCard.hidden = true;
   }
-  if (error instanceof ApiError && error.status === 403) {
-    ui.apiKey.setError(error.message);
-    ui.apiKey.input.focus();
-    return;
+  if (error instanceof ApiError && error.quota) {
+    renderQuota(error.quota);
   }
   if (error instanceof ApiError && error.status === 400) {
     const hint = error.invalid.length ? "請修正後重新送出。" : "";
@@ -618,7 +652,7 @@ function showError(error, jobCreated) {
     error instanceof Error && error.message
       ? error.message
       : "發生未預期的錯誤，請稍後再試。";
-  showFormBanner({ tone, message });
+  showFormBanner({ tone, message: sentence(message) });
 }
 
 /**
@@ -635,23 +669,21 @@ async function handleSubmit(event) {
   if (values === null) {
     return;
   }
-  if (ui.rememberKey.getAttribute("aria-checked") === "true") {
-    persistApiKey(true);
-  }
 
   setBusy(true);
   setSubmitPrimary(true);
   startJobView();
   let jobCreated = false;
   try {
-    const job = await callApi("POST", JOBS_API, values.apiKey, {
+    const job = await callApi("POST", JOBS_API, {
       urls: values.urls,
       include_quoted:
         ui.includeQuoted.getAttribute("aria-checked") === "true",
     });
     jobCreated = true;
+    renderQuota(job.quota);
     renderJob(job);
-    await waitForJob(job.job_id, values.apiKey);
+    await waitForJob(job.job_id);
   } catch (error) {
     showError(error, jobCreated);
   } finally {
@@ -660,23 +692,128 @@ async function handleSubmit(event) {
 }
 
 /**
- * 建立整個頁面。
- * @returns {HTMLElement[]}
+ * 重建頁首：登入後顯示使用者與登出按鈕。
+ * @param {string | null} email 登入使用者的電子郵件；未登入時為 `null`。
  */
-function buildPage() {
-  const savedKey = safeStorage(
-    () => localStorage.getItem(API_KEY_STORAGE_KEY),
-    null,
-  );
-  if (savedKey) {
-    ui.apiKey.input.value = savedKey;
+function renderAppBar(email) {
+  const actions = [];
+  if (email !== null) {
+    actions.push(
+      LK.h("span", { id: "account", class: "account footnote", text: email }),
+      LK.Button({
+        label: "登出",
+        variant: "plain",
+        size: "sm",
+        onClick: () => auth.signOut(),
+      }),
+    );
   }
-  ui.rememberKey = LK.Toggle({
-    label: "在此瀏覽器記住 API Key",
-    checked: Boolean(savedKey),
-    onChange: persistApiKey,
+  const bar = LK.AppBar({ title: "X 媒體下載器", class: "page-bar", actions });
+  ui.appBar.replaceWith(bar);
+  ui.appBar = bar;
+}
+
+/**
+ * 顯示載入中的畫面。
+ * @param {string} message 說明文字。
+ */
+function showLoading(message) {
+  renderAppBar(null);
+  ui.main.replaceChildren(
+    LK.h("div", { class: "page-loading" }, [
+      LK.Spinner({ ariaLabel: message }),
+      LK.h("p", { class: "callout", text: message }),
+    ]),
+  );
+}
+
+/**
+ * 顯示無法使用的畫面（例如登入設定載入失敗）。
+ * @param {string} message 錯誤訊息。
+ */
+function showUnavailable(message) {
+  renderAppBar(null);
+  ui.main.replaceChildren(
+    LK.Banner({ tone: "danger", icon: "alert", title: "無法使用", message }),
+  );
+}
+
+/**
+ * 顯示登入畫面。
+ * @param {string} [message] 顯示在登入卡片上方的提示，例如登入已過期。
+ */
+function showSignedOut(message) {
+  renderAppBar(null);
+  const signIn = LK.Button({
+    label: "登入",
+    onClick: async () => {
+      // 前往登入頁前顯示載入態，保留按鈕原尺寸。
+      signIn.style.width = `${signIn.offsetWidth}px`;
+      signIn.setAttribute("aria-busy", "true");
+      signIn.replaceChildren(LK.Spinner({ ariaLabel: "正在前往登入頁" }));
+      await auth.signIn();
+    },
   });
-  ui.rememberKey.id = "remember-key";
+  signIn.id = "sign-in";
+  const card = LK.Card({
+    children: [
+      LK.EmptyState({
+        icon: "user",
+        title: "登入後開始下載",
+        body: "這是邀請制服務，請使用邀請信上的電子郵件登入；可以使用密碼或 passkey。",
+        actions: [signIn],
+      }),
+    ],
+  });
+  ui.cards = [card];
+  const children = [];
+  if (message) {
+    children.push(
+      LK.Banner({ tone: "warning", icon: "info", message: sentence(message) }),
+    );
+  }
+  ui.main.replaceChildren(...children, card);
+  applyTheme();
+}
+
+/**
+ * 建立「改用 passkey 登入」的提示；使用者關閉後不再顯示。
+ * @returns {HTMLElement | null}
+ */
+function passkeyTip() {
+  const dismissed = safeStorage(
+    () => localStorage.getItem(PASSKEY_TIP_STORAGE_KEY) === "1",
+    false,
+  );
+  if (dismissed) {
+    return null;
+  }
+  const tip = LK.Tip({
+    title: "改用 passkey 登入",
+    message: "設定後可以用 Face ID、Touch ID 或裝置螢幕鎖登入，不必輸入密碼。",
+    actions: [
+      LK.Button({
+        label: "新增 passkey",
+        variant: "secondary",
+        size: "sm",
+        onClick: () => window.location.assign(auth.passkeyUrl),
+      }),
+    ],
+    onDismiss: () => {
+      safeStorage(
+        () => localStorage.setItem(PASSKEY_TIP_STORAGE_KEY, "1"),
+        undefined,
+      );
+      tip.remove();
+    },
+  });
+  tip.id = "passkey-tip";
+  return tip;
+}
+
+/** 顯示下載畫面，並查詢今天剩餘的配額。 */
+function showSignedIn() {
+  renderAppBar(auth.email);
   ui.includeQuoted.id = "include-quoted";
   ui.submit.id = "submit";
 
@@ -684,11 +821,9 @@ function buildPage() {
     ...sectionHeading("新增下載", "貼上推文網址，下載最高畫質的照片與影片。"),
     ui.urls.element,
     ui.includeQuoted,
-    LK.h("hr", { class: "lk-divider" }),
-    ui.apiKey.element,
-    ui.rememberKey,
     ui.formBanner,
     LK.h("div", { class: "lk-card__foot" }, [
+      ui.quota,
       LK.h("span", { class: "lk-spacer" }),
       ui.submit,
     ]),
@@ -713,29 +848,60 @@ function buildPage() {
   ui.jobCard.hidden = true;
   ui.cards = [formCard, ui.jobCard];
 
-  return [
-    LK.AppBar({ title: "X 媒體下載器", class: "page-bar" }),
-    LK.h("main", { class: "page lk-stack lk-stack--loose" }, [
+  const addPasskey = LK.Button({
+    label: "新增 passkey",
+    variant: "plain",
+    size: "sm",
+    onClick: () => window.location.assign(auth.passkeyUrl),
+  });
+  addPasskey.id = "add-passkey";
+  ui.main.replaceChildren(
+    ...[
       LK.h("p", {
         class: "page-intro callout",
         text: "照片以原始尺寸下載，影片選擇最高位元率的版本，完成後打包成一個 zip 檔。",
       }),
+      passkeyTip(),
       formCard,
       ui.jobCard,
-      LK.h("p", {
-        class: "page-note footnote",
-        text: "zip 檔保留 1 天，下載連結 1 小時內有效；逾期請重新下載。",
-      }),
+      LK.h("div", { class: "page-note" }, [
+        LK.h("p", {
+          class: "footnote",
+          text: "zip 檔保留 1 天，下載連結 1 小時內有效；逾期請重新下載。",
+        }),
+        addPasskey,
+      ]),
       ui.announcer,
-    ]),
-  ];
+    ].filter(Boolean),
+  );
+  applyTheme();
+  refreshQuota();
 }
 
-/** 初始化頁面：建立畫面並跟隨系統主題。 */
-function init() {
-  document.getElementById("app").replaceChildren(...buildPage());
-  applyTheme();
+/** 初始化頁面：處理登入導回、依登入狀態顯示畫面，並跟隨系統主題。 */
+async function init() {
+  document.getElementById("app").replaceChildren(ui.appBar, ui.main);
   darkScheme.addEventListener("change", applyTheme);
+  showLoading("正在確認登入狀態…");
+  applyTheme();
+
+  try {
+    auth = await CognitoAuth.load(REDIRECT_URI);
+  } catch (error) {
+    showUnavailable(error.message);
+    return;
+  }
+  try {
+    await auth.handleRedirect();
+  } catch (error) {
+    showSignedOut(error.message);
+    return;
+  }
+  if (auth.signedIn) {
+    showSignedIn();
+  } else {
+    showSignedOut();
+  }
 }
 
 init();

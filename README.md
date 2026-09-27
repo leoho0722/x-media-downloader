@@ -7,7 +7,7 @@
 - Provider 架構：推文來源與下載流程解耦，方便日後擴充
 - **第一版：CLI**（`xmd`）
 - **第二版：AWS Lambda（Serverless）+ Web 介面**，下載結果打包成 zip 並提供限時下載連結
-- Web 介面採用 **LeoKit Design System**
+- Web 介面採用 **LeoKit Design System**，以 **Cognito 邀請制登入**（密碼或 passkey），每人每日有下載工作上限
 - **XMDLogger**：以正體中文輸出 log，terminal 為易讀文字、CloudWatch 為可查詢的 JSON
 
 ## 畫質選擇規則
@@ -100,10 +100,13 @@ uv run xmd download https://x.com/someone/status/1234567890123456789 --include-q
 
 ```mermaid
 flowchart LR
-    Browser["瀏覽器<br/>web/"] -->|HTTPS| CF["CloudFront"]
+    Browser["瀏覽器<br/>web/"] -->|"登入（Code + PKCE）"| Cognito["Cognito<br/>managed login<br/>密碼／passkey"]
+    Browser -->|HTTPS| CF["CloudFront"]
     CF -->|"/*"| WebBucket[("S3<br/>靜態網頁")]
-    CF -->|"/api/*（x-api-key）"| APIGW["API Gateway REST API<br/>API Key + Usage Plan"]
+    CF -->|"/api/*（ID token）"| APIGW["API Gateway REST API<br/>Cognito authorizer"]
+    APIGW -.->|驗證 token| Cognito
     APIGW --> ApiFn["API Lambda"]
+    ApiFn -->|每人每日配額| Usage[("DynamoDB<br/>每日用量（TTL）")]
     ApiFn -->|建立／查詢工作| DDB[("DynamoDB<br/>下載工作（TTL）")]
     ApiFn -->|非同步呼叫| WorkerFn["Worker Lambda"]
     WorkerFn -->|Bearer Token| SSM["SSM Parameter Store"]
@@ -116,15 +119,17 @@ flowchart LR
 
 流程：
 
-1. Web 介面送出 `POST /api/jobs`，API Lambda 建立工作（DynamoDB）並**非同步**呼叫 Worker Lambda，立即回應工作 ID。
-2. Worker Lambda 從 SSM 讀取 Bearer Token，重用第一版的下載流程（`service.run_download`）把媒體下載到 `/tmp`，打包成 zip 上傳 S3，最後更新工作狀態。
-3. Web 介面輪詢 `GET /api/jobs/{job_id}`（間隔 2 秒起逐步拉長到 10 秒，節省配額）；完成後取得 zip 的 presigned 下載連結。
+1. 使用者在 Cognito managed login 以密碼或 passkey 登入，Web 介面以 Authorization Code + PKCE 取得 token；之後每個 API 請求都在 `Authorization` 標頭帶上 ID token，由 API Gateway 的 Cognito authorizer 驗證。
+2. Web 介面送出 `POST /api/jobs`，API Lambda 先扣除使用者今天的配額，再建立工作（DynamoDB）並**非同步**呼叫 Worker Lambda，立即回應工作 ID。
+3. Worker Lambda 從 SSM 讀取 Bearer Token，重用第一版的下載流程（`service.run_download`）把媒體下載到 `/tmp`，打包成 zip 上傳 S3，最後更新工作狀態。
+4. Web 介面輪詢 `GET /api/jobs/{job_id}`（間隔 2 秒起逐步拉長到 10 秒）；完成後取得 zip 的 presigned 下載連結。每位使用者只能查詢自己的工作。
 
 | 項目 | 設計 |
 | --- | --- |
 | 部署 | AWS SAM（`template.yaml`），以 Makefile + uv 依 `uv.lock` 建置 |
 | Lambda | Python 3.14、arm64（Graviton） |
-| 存取控制 | API Gateway 原生 API Key + Usage Plan（預設每秒 1 次、每日 200 次） |
+| 登入 | Cognito User Pool（Essentials 方案）邀請制：只有管理員能建立帳號；以密碼或 passkey 登入，最長維持 30 天 |
+| 用量限制 | 每人每日 20 個下載工作（`Asia/Taipei` 零點重置，超過回應 `429`）；整個 API 另有每秒 5 次、瞬間 10 次的流量上限 |
 | 單次上限 | 每個工作最多 20 則推文 |
 | 保留期限 | zip 檔與工作紀錄保留 1 天；下載連結有效 1 小時（每次查詢會重新簽發） |
 | 逾時 | Worker 最長 15 分鐘；超過 16 分鐘仍未完成的工作會回報逾時 |
@@ -148,23 +153,30 @@ flowchart LR
    scripts/deploy.sh --guided
    ```
 
-   腳本會依序執行 `sam build`、`sam deploy`，再把 `web/` 同步到 S3 並清除 CloudFront 快取，最後印出 Web 網址與取得 API Key 的指令。
+   腳本會依序執行 `sam build`、`sam deploy`，依 stack 輸出產生 `web/config.json`（Cognito 登入網址與 app client ID，不含祕密），再把 `web/` 同步到 S3 並清除 CloudFront 快取，最後印出 Web 網址。
 
-3. 取得 API Key 的值：
+   Cognito 登入頁使用前綴網域 `xmd-<帳號 ID>.auth.<區域>.amazoncognito.com`；同一個帳號與區域要部署第二份 stack 時，請以 `AuthDomainPrefix` 指定其他前綴。
+
+3. 邀請使用者（可一次多位）：
 
    ```bash
-   aws apigateway get-api-key --api-key <ApiKeyId> --include-value --query value --output text
+   scripts/invite-user.sh alice@example.com bob@example.com
    ```
 
-4. 開啟 Web 網址，輸入 API Key 與推文網址即可下載。
+   Cognito 會寄出含臨時密碼的邀請信（信中不含網址，請另外提供 Web 網址）。使用者首次登入時設定新密碼，之後可以在 Web 介面按「新增 passkey」，改用 Face ID、Touch ID 等方式登入。
+
+4. 開啟 Web 網址，登入後貼上推文網址即可下載。
 
 可在部署時覆寫的參數（`sam deploy --parameter-overrides`）：
 
 | 參數 | 預設值 | 說明 |
 | --- | --- | --- |
 | `BearerTokenParameterName` | `x-media-downloader/x-api-bearer-token` | SSM 參數名稱（不含開頭的 `/`） |
-| `ApiRateLimit` / `ApiBurstLimit` | `1` / `2` | 每秒請求數與瞬間請求數上限 |
-| `ApiDailyQuota` | `200` | 每日請求數上限（含建立工作與輪詢） |
+| `AuthDomainPrefix` | 空白（`xmd-<帳號 ID>`） | Cognito 登入頁的前綴網域，同一區域內不可重複 |
+| `ExtraCallbackUrl` | 空白 | 額外允許的登入回呼網址，例如 CloudFront 的自訂網域 `https://dl.example.com/` |
+| `DailyJobLimit` | `20` | 每位使用者每天可建立的下載工作數量 |
+| `QuotaTimezone` | `Asia/Taipei` | 每日配額的時區，每天零點重置 |
+| `ApiRateLimit` / `ApiBurstLimit` | `5` / `10` | 整個 API 的每秒請求數與瞬間請求數上限（所有使用者共用） |
 | `MaxTweetsPerJob` | `20` | 每個工作最多推文數 |
 | `ArchiveRetentionDays` | `1` | zip 檔與工作紀錄保留天數 |
 | `DownloadUrlExpiresSeconds` | `3600` | 下載連結有效秒數 |
@@ -177,9 +189,18 @@ flowchart LR
 `web/` 以 [LeoKit](https://github.com/leoho0722/LeoKit) 的 Web 實作組成，沒有打包工具，也沒有其他前端相依：
 
 - `web/vendor/leokit/`：LeoKit **v0.1.0**（目前最新版）的建置產物：`tokens.css`（語意 token）、`leokit.css`（`.lk-*` 元件樣式）、`leokit.iife.js`（`window.LeoKit` 元件工廠）。
-- 畫面全部由 LeoKit 元件組成：`AppBar`、`Card`、`TextField`、`Checkbox`、`Toggle`、`Button`、`Badge`、`Progress`、`Banner`、`List`／`ListRow`。
+- 畫面全部由 LeoKit 元件組成：`AppBar`、`Card`、`EmptyState`、`Tip`、`TextField`、`Checkbox`、`Button`、`Spinner`、`Badge`、`Progress`、`Banner`、`List`／`ListRow`。
 - 主題跟隨系統的淺色／深色設定；深色主題的卡片改用 flat（LeoKit Card 規範）。
 - 依 LeoKit 規範處理：欄位錯誤態（紅框加圖示加文字，焦點移到錯誤欄位）、狀態以圖示加文字的 `Badge` 表達、超過 1 秒才顯示進度條、畫面上只保留一個主要按鈕。
+
+登入（`web/auth.js`）：
+
+- 以 Authorization Code + PKCE（S256）導向 Cognito managed login（正體中文介面），`state` 與 code verifier 暫存在 `sessionStorage`，導回後立即從網址清除授權碼。
+- token 存在 `localStorage`：ID token 每小時到期，到期前以 refresh token 自動換新；refresh token 30 天後失效，需要重新登入。API 回 `401` 時會先換新 token 重試一次。
+- 登出時撤銷 refresh token、清除本機 token，並導向 Cognito 登出頁清除登入頁的 session。
+- 因為 token 存在 `localStorage`，頁面以 Content-Security-Policy 限制只能載入本站的程式與樣式，並只允許連線到本站與 Cognito。
+
+`web/config.json` 由部署腳本產生、不進版控，格式見 `web/config.example.json`。
 
 LeoKit 的 npm 套件放在需要認證的 GitHub Packages，因此改從公開 repo 的 tag 建置後放進 repo。要更新版本時執行：
 
@@ -189,15 +210,24 @@ scripts/update-leokit.sh v0.2.0   # 省略參數則重新建置 VERSION 記錄�
 
 ### API
 
-所有請求都需要 `x-api-key` 標頭；未帶或錯誤回應 `403`，超過限流或配額回應 `429`。
+所有請求都需要在 `Authorization` 標頭帶上 Cognito 的 ID token；未登入或 token 無效回應 `401`，超過流量上限回應 `429`。
 
-`POST /api/jobs`：建立下載工作，回應 `202`。
+`POST /api/jobs`：建立下載工作，回應 `202`，內容為工作狀態（同下方 `GET`）加上今天的配額 `quota`。今天的工作數已達上限時回應 `429`：
 
 ```json
 {"urls": ["https://x.com/someone/status/1234567890123456789"], "include_quoted": false}
 ```
 
-`GET /api/jobs/{job_id}`：查詢工作。`status` 為 `pending`、`running`、`succeeded` 或 `failed`；成功時附上 `download_url` 與 `download_expires_at`。
+```json
+{
+  "message": "今天已達每日 20 個下載工作的上限，請明天再試。",
+  "quota": {"limit": 20, "used": 20, "remaining": 0, "resets_at": "2026-09-28T00:00:00+08:00"}
+}
+```
+
+`GET /api/quota`：查詢今天的配額（不會扣除），格式同上方的 `quota`。
+
+`GET /api/jobs/{job_id}`：查詢自己的工作（別人的工作一律回應 `404`）。`status` 為 `pending`、`running`、`succeeded` 或 `failed`；成功時附上 `download_url` 與 `download_expires_at`。
 
 ```json
 {
@@ -265,9 +295,10 @@ fields @timestamp, level_label, logger, message
 | `service.py` | 串接 Provider → 下載規劃 → 下載，CLI 與 Lambda 共用 |
 | `cli.py` | 第一版 Typer CLI |
 | `logger.py` | XMDLogger：正體中文 log，terminal 文字／CloudWatch JSON |
-| `serverless/api.py` | 第二版 API Lambda：建立／查詢工作 |
+| `serverless/api.py` | 第二版 API Lambda：確認登入身分、建立／查詢工作、查詢配額 |
 | `serverless/worker.py` | 第二版 Worker Lambda：下載、打包 zip、上傳 S3 |
 | `serverless/jobs.py` | 下載工作模型與 DynamoDB 儲存庫 |
+| `serverless/usage.py` | 每人每日配額（DynamoDB 條件式計數） |
 | `serverless/archive.py` | zip 打包、S3 上傳與 presigned URL |
 | `web/` | 第二版 Web 介面（LeoKit Design System，原生 JS） |
 | `template.yaml` | 第二版 AWS 基礎設施（SAM） |
@@ -277,6 +308,7 @@ fields @timestamp, level_label, logger, message
 - **Provider 架構**：`service` 只依賴 `TweetProvider` 介面，新增推文來源只需實作 `get_tweets()` 並在 `providers/factory.py` 建立。
 - **Bearer Token 不外洩**：Provider 與下載器共用同一個 `httpx.AsyncClient`，但 Token 只加在 X API 請求上，不會送到媒體 CDN。
 - **個別失敗不中斷整批**：找不到的推文、下載失敗的檔案會列在報告中；只有認證失敗、速率限制等影響整批的錯誤才會中止。
+- **配額不會超用**：每日配額以 DynamoDB 的條件式更新計數，同時送出的請求也不會超過上限；工作無法啟動時退回配額。
 - **Worker 不重複執行**：以 DynamoDB 條件式更新確保同一工作只處理一次，並關閉 Lambda 非同步呼叫的自動重試，避免重複消耗 X API 額度。
 
 ## 開發

@@ -97,6 +97,7 @@ async def _process_job(
         return
     logger.info(
         "開始處理下載工作",
+        user=job.owner,
         tweets=len(job.tweet_ids),
         include_quoted=job.include_quoted,
     )

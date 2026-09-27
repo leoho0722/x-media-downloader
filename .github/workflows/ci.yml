@@ -37,4 +37,7 @@ jobs:
         run: uvx cfn-lint@1.57.0 template.yaml
 
       - name: 檢查 Web 前端 JavaScript 語法
-        run: node --check web/app.js
+        run: |
+          for file in web/*.js; do
+            node --check "$file"
+          done

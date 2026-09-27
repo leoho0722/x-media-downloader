@@ -3,6 +3,7 @@
 from datetime import timedelta
 from functools import cache
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import boto3
 from botocore.config import Config
@@ -11,6 +12,7 @@ from x_media_downloader.logger import configure_logging
 from x_media_downloader.serverless.archive import ArchiveStore
 from x_media_downloader.serverless.config import ServerlessSettings
 from x_media_downloader.serverless.jobs import JobRepository
+from x_media_downloader.serverless.usage import UsageRepository
 
 S3_CONFIG = Config(
     signature_version="s3v4", s3={"addressing_style": "virtual"}
@@ -38,6 +40,18 @@ def job_repository() -> JobRepository:
     table = boto3.resource("dynamodb").Table(config.jobs_table)
     return JobRepository(
         table, retention=timedelta(days=config.job_retention_days)
+    )
+
+
+@cache
+def usage_repository() -> UsageRepository:
+    """回傳每人每日用量的 DynamoDB 儲存庫。"""
+    config = settings()
+    table = boto3.resource("dynamodb").Table(config.usage_table)
+    return UsageRepository(
+        table,
+        limit=config.daily_job_limit,
+        timezone=ZoneInfo(config.quota_timezone),
     )
 
 
@@ -71,6 +85,7 @@ def reset() -> None:
         settings,
         setup_logging,
         job_repository,
+        usage_repository,
         archive_store,
         lambda_client,
         bearer_token,
