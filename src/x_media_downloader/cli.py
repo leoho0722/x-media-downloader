@@ -28,7 +28,7 @@ EXIT_USAGE = 2
 """參數或設定錯誤時的結束代碼（與 Typer 的用法錯誤一致）。"""
 
 app = typer.Typer(
-    help="Download the highest-quality photos and videos from X posts.",
+    help="下載 X 貼文中最高畫質的照片與影片。",
     no_args_is_help=True,
 )
 """``xmd`` 指令的 Typer 應用程式。"""
@@ -40,9 +40,9 @@ error_console = Console(stderr=True, highlight=False, soft_wrap=True)
 """輸出錯誤訊息的 console（stderr）。"""
 
 _STATUS_LABELS = {
-    DownloadStatus.SAVED: "[green]saved  [/]",
-    DownloadStatus.SKIPPED: "[yellow]skipped[/]",
-    DownloadStatus.FAILED: "[red]failed [/]",
+    DownloadStatus.SAVED: "[green]已儲存[/]",
+    DownloadStatus.SKIPPED: "[yellow]已略過[/]",
+    DownloadStatus.FAILED: "[red]失敗  [/]",
 }
 """各種下載結果在輸出中的標籤（Rich markup）。"""
 
@@ -54,9 +54,7 @@ def _show_version(value: bool) -> None:
         raise typer.Exit
 
 
-@app.callback(
-    help="Download the highest-quality photos and videos from X posts."
-)
+@app.callback(help="下載 X 貼文中最高畫質的照片與影片。")
 def main(
     version: Annotated[
         bool,
@@ -64,18 +62,18 @@ def main(
             "--version",
             callback=_show_version,
             is_eager=True,
-            help="Show the version and exit.",
+            help="顯示版本後結束。",
         ),
     ] = False,
 ) -> None:
     """``xmd`` 的共用選項；說明文字由 ``help`` 參數提供。"""
 
 
-@app.command(help="Download the photos and videos of one or more tweets.")
+@app.command(help="下載一或多則推文的照片與影片。")
 def download(
     urls: Annotated[
         list[str],
-        typer.Argument(help="Tweet URLs or IDs.", show_default=False),
+        typer.Argument(help="推文網址或 ID。", show_default=False),
     ],
     output_dir: Annotated[
         Path | None,
@@ -83,7 +81,7 @@ def download(
             "--output",
             "-o",
             file_okay=False,
-            help="Output directory (default: XMD_OUTPUT_DIR or downloads).",
+            help="輸出目錄。預設為 XMD_OUTPUT_DIR 或 downloads。",
             show_default=False,
         ),
     ] = None,
@@ -91,12 +89,12 @@ def download(
         bool,
         typer.Option(
             "--include-quoted",
-            help="Also download media of quoted tweets.",
+            help="一併下載被引用推文的媒體。",
         ),
     ] = False,
     overwrite: Annotated[
         bool,
-        typer.Option("--overwrite", help="Replace files that already exist."),
+        typer.Option("--overwrite", help="覆寫已存在的檔案。"),
     ] = False,
     concurrency: Annotated[
         int | None,
@@ -105,7 +103,7 @@ def download(
             "-c",
             min=1,
             max=32,
-            help="Parallel downloads (default: XMD_CONCURRENCY or 4).",
+            help="同時下載數量。預設為 XMD_CONCURRENCY 或 4。",
             show_default=False,
         ),
     ] = None,
@@ -115,7 +113,7 @@ def download(
             "--env-file",
             exists=True,
             dir_okay=False,
-            help="Read settings from this file instead of ./.env.",
+            help="改從此檔案讀取設定，取代 ./.env。",
         ),
     ] = None,
 ) -> None:
@@ -129,7 +127,7 @@ def download(
         env_file, output_dir=output_dir, concurrency=concurrency
     )
     console.print(
-        f"Downloading {len(tweet_ids)} tweet(s) into "
+        f"正在下載 {len(tweet_ids)} 則推文到 "
         f"[bold]{escape(str(settings.output_dir))}[/]"
     )
 
@@ -162,12 +160,12 @@ def _load_settings(env_file: Path | None, **overrides: Any) -> Settings:
             return Settings(**values)
         return Settings(_env_file=env_file, **values)  # type: ignore[call-arg]
     except ValidationError as exc:
-        _fail(f"Invalid settings:\n{exc}", EXIT_USAGE)
+        _fail(f"設定值不正確：\n{exc}", EXIT_USAGE)
 
 
 def _fail(message: str, code: int) -> NoReturn:
     """在 stderr 顯示錯誤訊息並以 ``code`` 結束。"""
-    error_console.print(f"[red]Error:[/] {escape(message)}")
+    error_console.print(f"[red]錯誤：[/]{escape(message)}")
     raise typer.Exit(code)
 
 
@@ -175,9 +173,9 @@ def _print_result(result: DownloadResult) -> None:
     """顯示單一下載任務的結果。"""
     line = f"{_STATUS_LABELS[result.status]} {escape(result.task.key)}"
     if result.status is DownloadStatus.SKIPPED:
-        line += " (already exists)"
+        line += "（檔案已存在）"
     elif result.error:
-        line += f": {escape(result.error)}"
+        line += f"：{escape(result.error)}"
     console.print(line)
 
 
@@ -185,15 +183,12 @@ def _print_summary(report: DownloadReport) -> None:
     """顯示失敗的推文、沒有媒體的推文與統計數字。"""
     for failure in report.failures:
         console.print(
-            f"[red]failed [/] tweet {failure.tweet_id}: "
-            f"{escape(failure.reason)}"
+            f"[red]失敗  [/] 推文 {failure.tweet_id}：{escape(failure.reason)}"
         )
     for tweet_id in report.tweets_without_media:
-        console.print(f"[yellow]no media[/] tweet {tweet_id}")
+        console.print(f"[yellow]無媒體[/] 推文 {tweet_id}")
 
     saved = report.count(DownloadStatus.SAVED)
     skipped = report.count(DownloadStatus.SKIPPED)
     failed = report.count(DownloadStatus.FAILED) + len(report.failures)
-    console.print(
-        f"\nDone: {saved} saved, {skipped} skipped, {failed} failed."
-    )
+    console.print(f"\n完成：已儲存 {saved}、已略過 {skipped}、失敗 {failed}。")

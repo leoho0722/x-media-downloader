@@ -108,7 +108,7 @@ class XApiProvider(TweetProvider):
     async def _lookup(self, tweet_ids: Sequence[str]) -> JSON:
         """呼叫 ``GET /2/tweets`` 並回傳 JSON 內容。"""
         if self._http is None:
-            raise RuntimeError("Provider is not open")
+            raise RuntimeError("Provider 尚未開啟")
         try:
             response = await self._http.get(
                 f"{self._base_url}/tweets",
@@ -118,14 +118,14 @@ class XApiProvider(TweetProvider):
         except httpx.TransportError as exc:
             # 連線失敗、逾時、Proxy 錯誤等，都會讓整批請求無法進行。
             raise ProviderError(
-                f"Cannot reach the X API: {type(exc).__name__}: {exc}"
+                f"無法連線到 X API：{type(exc).__name__}: {exc}"
             ) from exc
         if not response.is_success:
             raise _error_from_response(response)
         try:
             payload: JSON = response.json()
         except ValueError as exc:
-            raise ProviderError("X API returned an invalid response") from exc
+            raise ProviderError("X API 回傳的內容格式不正確") from exc
         return payload
 
 
@@ -136,12 +136,12 @@ def _error_from_response(response: httpx.Response) -> ProviderError:
     except ValueError:
         body = {}
     detail = body.get("detail") or body.get("title") or response.text
-    message = f"X API returned HTTP {response.status_code}: {detail}"
+    message = f"X API 回傳 HTTP {response.status_code}：{detail}"
 
     match response.status_code:
         case 401:
             return AuthenticationError(
-                f"{message}. Check XMD_X_API_BEARER_TOKEN."
+                f"{message}。請確認 XMD_X_API_BEARER_TOKEN。"
             )
         case 429:
             return RateLimitError(
@@ -183,7 +183,7 @@ def _parse_lookup(payload: JSON, requested: Sequence[str]) -> FetchResult:
     result.failures.extend(
         FetchFailure(
             tweet_id=tweet_id,
-            reason=reasons.get(tweet_id) or "Not returned by the X API",
+            reason=reasons.get(tweet_id) or "X API 未回傳此推文",
         )
         for tweet_id in requested
         if tweet_id not in returned

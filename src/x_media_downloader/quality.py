@@ -55,7 +55,7 @@ def best_photo_url(url: str) -> ResolvedMedia:
         image_format = image_format or path.suffix.removeprefix(".")
         path = path.with_suffix("")
     if not image_format:
-        raise MediaResolutionError(f"Cannot determine photo format: {url}")
+        raise MediaResolutionError(f"無法判斷照片格式：{url}")
 
     query["format"] = image_format
     query["name"] = ORIGINAL_PHOTO_SIZE
@@ -84,7 +84,7 @@ def best_video_variant(variants: tuple[VideoVariant, ...]) -> VideoVariant:
         v for v in variants if v.content_type.lower() == MP4_CONTENT_TYPE
     ]
     if not mp4_variants:
-        raise MediaResolutionError("No MP4 variant is available")
+        raise MediaResolutionError("沒有可下載的 MP4 版本")
     return max(
         mp4_variants, key=lambda v: (v.bitrate or 0, _resolution(v.url))
     )
@@ -99,7 +99,7 @@ def resolve_media(media: Media) -> ResolvedMedia:
     match media.type:
         case MediaType.PHOTO:
             if not media.url:
-                raise MediaResolutionError(f"Photo {media.key} has no URL")
+                raise MediaResolutionError(f"照片 {media.key} 沒有網址")
             return best_photo_url(media.url)
         case MediaType.VIDEO | MediaType.ANIMATED_GIF:
             variant = best_video_variant(media.variants)

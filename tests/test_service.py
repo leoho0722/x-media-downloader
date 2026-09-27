@@ -156,7 +156,7 @@ def test_plan_downloads_reports_media_without_downloadable_url() -> None:
     # 失敗的媒體不影響同一則推文的其他媒體，編號仍依原始順序。
     assert [t.key for t in plan.tasks] == ["alice/100_2.jpg"]
     assert plan.failures == [
-        FetchFailure("100", "Media #1: No MP4 variant is available")
+        FetchFailure("100", "第 1 個媒體：沒有可下載的 MP4 版本")
     ]
 
 

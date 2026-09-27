@@ -217,7 +217,7 @@ async def test_missing_tweet_without_error_is_a_failure(
     result = await provider.get_tweets(["100"])
 
     assert result.tweets == []
-    assert result.failures[0].reason == "Not returned by the X API"
+    assert result.failures[0].reason == "X API 未回傳此推文"
 
 
 async def test_unknown_media_types_are_ignored(
@@ -292,6 +292,7 @@ async def test_rate_limit_raises_with_reset_time(
         await provider.get_tweets(["1"])
 
     assert info.value.reset_at == datetime(2026, 1, 1, tzinfo=UTC)
+    assert "2026-01-01T00:00:00+00:00 重置" in str(info.value)
 
 
 @pytest.mark.parametrize(
@@ -309,7 +310,7 @@ async def test_network_errors_raise_provider_error(
 ) -> None:
     respx_mock.get(TWEETS_URL).mock(side_effect=error)
 
-    with pytest.raises(ProviderError, match="Cannot reach the X API"):
+    with pytest.raises(ProviderError, match="無法連線到 X API"):
         await provider.get_tweets(["1"])
 
 
@@ -318,7 +319,7 @@ async def test_invalid_json_raises_provider_error(
 ) -> None:
     respx_mock.get(TWEETS_URL).respond(200, text="<html>maintenance</html>")
 
-    with pytest.raises(ProviderError, match="invalid response"):
+    with pytest.raises(ProviderError, match="內容格式不正確"):
         await provider.get_tweets(["1"])
 
 
@@ -332,7 +333,7 @@ async def test_other_errors_raise_provider_error_with_detail(
         ),
     )
 
-    with pytest.raises(ProviderError, match="HTTP 403: Not enrolled"):
+    with pytest.raises(ProviderError, match="HTTP 403：Not enrolled"):
         await provider.get_tweets(["1"])
 
 
@@ -341,7 +342,7 @@ async def test_non_json_error_body_is_reported(
 ) -> None:
     respx_mock.get(TWEETS_URL).respond(502, text="Bad Gateway")
 
-    with pytest.raises(ProviderError, match="HTTP 502: Bad Gateway"):
+    with pytest.raises(ProviderError, match="HTTP 502：Bad Gateway"):
         await provider.get_tweets(["1"])
 
 

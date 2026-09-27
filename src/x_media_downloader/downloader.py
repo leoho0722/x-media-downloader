@@ -98,7 +98,7 @@ class MediaDownloader:
             ValueError: ``concurrency`` 小於 1。
         """
         if concurrency < 1:
-            raise ValueError("concurrency must be at least 1")
+            raise ValueError("concurrency 必須至少為 1")
         self._http = http
         self._storage = storage
         self._concurrency = concurrency
@@ -145,7 +145,7 @@ class MediaDownloader:
                 error = f"{type(exc).__name__}: {exc}"
             except OSError as exc:
                 retryable = False
-                error = f"Cannot save file: {exc}"
+                error = f"無法儲存檔案：{exc}"
             else:
                 return DownloadResult(
                     task, DownloadStatus.SAVED, location=location

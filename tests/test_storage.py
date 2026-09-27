@@ -60,5 +60,5 @@ async def test_failed_overwrite_keeps_previous_file(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("key", ["../escape.jpg", "/abs/1.jpg", "a/../../b"])
 def test_path_for_rejects_keys_outside_root(tmp_path: Path, key: str) -> None:
-    with pytest.raises(ValueError, match="escapes the root"):
+    with pytest.raises(ValueError, match="超出根目錄範圍"):
         LocalStorage(tmp_path).path_for(key)

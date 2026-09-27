@@ -101,8 +101,8 @@ def test_download_saves_highest_quality_media(
     assert result.exit_code == 0, result.output
     assert (output / "alice" / "100_1.jpg").read_bytes() == b"photo"
     assert (output / "alice" / "100_2.mp4").read_bytes() == b"video"
-    assert "saved   alice/100_1.jpg" in result.output
-    assert "Done: 2 saved, 0 skipped, 0 failed." in result.output
+    assert "已儲存 alice/100_1.jpg" in result.output
+    assert "完成：已儲存 2、已略過 0、失敗 0。" in result.output
 
 
 @pytest.mark.usefixtures("token")
@@ -117,8 +117,8 @@ def test_download_skips_existing_files(
     result = runner.invoke(app, ["download", "100"])
 
     assert result.exit_code == 0, result.output
-    assert "skipped alice/100_1.jpg (already exists)" in result.output
-    assert "Done: 1 saved, 1 skipped, 0 failed." in result.output
+    assert "已略過 alice/100_1.jpg（檔案已存在）" in result.output
+    assert "完成：已儲存 1、已略過 1、失敗 0。" in result.output
 
 
 @pytest.mark.usefixtures("token")
@@ -136,8 +136,8 @@ def test_download_exits_with_failure_when_tweet_is_missing(
     result = runner.invoke(app, ["download", "404"])
 
     assert result.exit_code == 1
-    assert "failed  tweet 404: Could not find tweet" in result.output
-    assert "Done: 0 saved, 0 skipped, 1 failed." in result.output
+    assert "失敗   推文 404：Could not find tweet" in result.output
+    assert "完成：已儲存 0、已略過 0、失敗 1。" in result.output
 
 
 @pytest.mark.usefixtures("token")
@@ -151,7 +151,7 @@ def test_download_reports_tweets_without_media(
     result = runner.invoke(app, ["download", "100"])
 
     assert result.exit_code == 0
-    assert "no media tweet 100" in result.output
+    assert "無媒體 推文 100" in result.output
 
 
 @pytest.mark.usefixtures("token")
@@ -178,7 +178,7 @@ def test_download_reports_network_error_without_traceback(
     result = runner.invoke(app, ["download", "100"])
 
     assert result.exit_code == 1
-    assert "Cannot reach the X API: ConnectError" in result.output
+    assert "無法連線到 X API：ConnectError" in result.output
     assert "Traceback" not in result.output
 
 
@@ -186,7 +186,7 @@ def test_download_requires_bearer_token() -> None:
     result = runner.invoke(app, ["download", "100"])
 
     assert result.exit_code == 2
-    assert "XMD_X_API_BEARER_TOKEN is required" in result.output
+    assert "缺少 XMD_X_API_BEARER_TOKEN 設定" in result.output
 
 
 def test_download_reads_env_file(
@@ -208,7 +208,7 @@ def test_download_rejects_invalid_urls() -> None:
     )
 
     assert result.exit_code == 2
-    assert "Not a tweet URL or ID" in result.output
+    assert "不是推文網址或 ID" in result.output
 
 
 def test_download_rejects_invalid_settings(
@@ -219,4 +219,4 @@ def test_download_rejects_invalid_settings(
     result = runner.invoke(app, ["download", "100"])
 
     assert result.exit_code == 2
-    assert "Invalid settings" in result.output
+    assert "設定值不正確" in result.output

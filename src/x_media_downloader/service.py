@@ -90,7 +90,7 @@ def plan_downloads(
                     target = resolve_media(media)
                 except MediaResolutionError as exc:
                     plan.failures.append(
-                        FetchFailure(source.id, f"Media #{index}: {exc}")
+                        FetchFailure(source.id, f"第 {index} 個媒體：{exc}")
                     )
                     continue
                 key = media_key(

@@ -17,7 +17,7 @@ def create_provider(
         ConfigurationError: 缺少 X API Bearer Token。
     """
     if settings.x_api_bearer_token is None:
-        raise ConfigurationError("XMD_X_API_BEARER_TOKEN is required")
+        raise ConfigurationError("缺少 XMD_X_API_BEARER_TOKEN 設定")
     return XApiProvider(
         settings.x_api_bearer_token.get_secret_value(), http=http
     )

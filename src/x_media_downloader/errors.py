@@ -17,7 +17,7 @@ class InvalidTweetReferenceError(XMediaDownloaderError, ValueError):
             values: 無法解析的原始輸入。
         """
         listed = ", ".join(repr(v) for v in values)
-        super().__init__(f"Not a tweet URL or ID: {listed}")
+        super().__init__(f"不是推文網址或 ID：{listed}")
         self.values = values
         """無法解析的原始輸入。"""
 
@@ -51,7 +51,7 @@ class RateLimitError(ProviderError):
             reset_at: 速率限制重置的時間；未知時為 ``None``。
         """
         if reset_at is not None:
-            message = f"{message} (resets at {reset_at.isoformat()})"
+            message = f"{message}（將於 {reset_at.isoformat()} 重置）"
         super().__init__(message)
         self.reset_at = reset_at
         """速率限制重置的時間；未知時為 ``None``。"""

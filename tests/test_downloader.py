@@ -187,5 +187,5 @@ async def test_download_all_reports_every_result(
 async def test_concurrency_must_be_positive(
     http: httpx.AsyncClient, tmp_path: Path
 ) -> None:
-    with pytest.raises(ValueError, match="concurrency"):
+    with pytest.raises(ValueError, match="concurrency 必須至少為 1"):
         MediaDownloader(http, LocalStorage(tmp_path), concurrency=0)

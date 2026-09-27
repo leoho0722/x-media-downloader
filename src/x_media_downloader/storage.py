@@ -43,7 +43,7 @@ class LocalStorage:
         """
         relative = PurePosixPath(key)
         if relative.is_absolute() or ".." in relative.parts:
-            raise ValueError(f"Storage key escapes the root: {key!r}")
+            raise ValueError(f"儲存鍵超出根目錄範圍：{key!r}")
         return self.root.joinpath(*relative.parts)
 
     async def exists(self, key: str) -> bool:
