@@ -397,6 +397,9 @@ def _selection_payload(
         "created_at": selection.created_at.isoformat(),
         "updated_at": selection.updated_at.isoformat(),
         "error": selection.error,
+        "progress": (
+            selection.progress.to_payload() if selection.progress else None
+        ),
     }
     now = dependencies.clock()
     stale_after = timedelta(seconds=dependencies.settings.job_stale_seconds)

@@ -7,11 +7,13 @@ from pathlib import Path
 import httpx
 import pytest
 import respx
+from rich.console import Console
 from typer.testing import CliRunner
 
-from x_media_downloader import __version__
+from x_media_downloader import __version__, cli
 from x_media_downloader.cli import app
 from x_media_downloader.config import Settings
+from x_media_downloader.progress import DownloadProgressBar
 from x_media_downloader.providers.x_api_auth import TOKEN_URL
 from x_media_downloader.providers.x_api_provider import DEFAULT_BASE_URL
 
@@ -87,9 +89,14 @@ def _has_error(output: str, message: str) -> bool:
 
 @pytest.fixture(autouse=True)
 def clean_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """清除 ``XMD_*`` 環境變數，並切換到沒有 ``.env`` 的目錄。"""
+    """清除 ``XMD_*`` 環境變數，並切換到沒有 ``.env`` 的目錄。
+
+    也清除會讓 Rich 把輸出當成 terminal 的變數，預設不顯示進度條。
+    """
     for name in list(Settings.model_fields):
         monkeypatch.delenv(f"XMD_{name.upper()}", raising=False)
+    for name in ("FORCE_COLOR", "TTY_COMPATIBLE"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.chdir(tmp_path)
 
 
@@ -100,6 +107,25 @@ def token(monkeypatch: pytest.MonkeyPatch) -> str:
     return "token"
 
 
+@pytest.fixture
+def progress_bars(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[DownloadProgressBar]:
+    """記錄 CLI 建立的進度條。"""
+    created: list[DownloadProgressBar] = []
+
+    class RecordingProgressBar(DownloadProgressBar):
+        """建立時記錄自己的進度條。"""
+
+        def __init__(self, console: Console) -> None:
+            """建立進度條並記錄。"""
+            super().__init__(console)
+            created.append(self)
+
+    monkeypatch.setattr(cli, "DownloadProgressBar", RecordingProgressBar)
+    return created
+
+
 def test_version() -> None:
     result = runner.invoke(app, ["--version"])
 
@@ -108,8 +134,58 @@ def test_version() -> None:
 
 
 @pytest.mark.usefixtures("token")
+def test_progress_bar_is_shown_on_terminal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    respx_mock: respx.MockRouter,
+    progress_bars: list[DownloadProgressBar],
+) -> None:
+    monkeypatch.setenv("TTY_COMPATIBLE", "1")
+    respx_mock.get(TWEETS_URL).respond(json=LOOKUP_RESPONSE)
+    respx_mock.get(PHOTO_URL).respond(content=b"photo")
+    respx_mock.get(VIDEO_URL).respond(content=b"video")
+    output = tmp_path / "out"
+
+    result = runner.invoke(app, ["download", TWEET_URL, "-o", str(output)])
+
+    assert result.exit_code == 0, result.output
+    # 下載器把進度交給進度條：兩個檔案都已完成。
+    [bar] = progress_bars
+    [overall] = bar._progress.tasks
+    assert (overall.completed, overall.total) == (2, 2)
+    # 下載結果與 log 仍然會輸出（印在進度條上方）。
+    assert _has_error(result.output, "已儲存 alice/100/video_2.mp4")
+    assert _has_error(result.output, "資訊 service｜下載完成")
+    assert _has_error(result.output, "完成：已儲存 2、已略過 0、失敗 0。")
+    assert (output / "alice" / "100" / "video_2.mp4").read_bytes() == b"video"
+
+
+@pytest.mark.usefixtures("token")
+def test_no_progress_hides_progress_bar_on_terminal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    respx_mock: respx.MockRouter,
+    progress_bars: list[DownloadProgressBar],
+) -> None:
+    monkeypatch.setenv("TTY_COMPATIBLE", "1")
+    respx_mock.get(TWEETS_URL).respond(json=LOOKUP_RESPONSE)
+    respx_mock.get(PHOTO_URL).respond(content=b"photo")
+    respx_mock.get(VIDEO_URL).respond(content=b"video")
+
+    result = runner.invoke(
+        app, ["download", TWEET_URL, "-o", str(tmp_path), "--no-progress"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert progress_bars == []
+    assert _has_error(result.output, "完成：已儲存 2、已略過 0、失敗 0。")
+
+
+@pytest.mark.usefixtures("token")
 def test_download_saves_highest_quality_media(
-    tmp_path: Path, respx_mock: respx.MockRouter
+    tmp_path: Path,
+    respx_mock: respx.MockRouter,
+    progress_bars: list[DownloadProgressBar],
 ) -> None:
     respx_mock.get(TWEETS_URL).respond(json=LOOKUP_RESPONSE)
     respx_mock.get(PHOTO_URL).respond(content=b"photo")
@@ -123,6 +199,8 @@ def test_download_saves_highest_quality_media(
     assert (output / "alice" / "100" / "video_2.mp4").read_bytes() == b"video"
     assert "已儲存 alice/100/image_1.jpg" in result.output
     assert "完成：已儲存 2、已略過 0、失敗 0。" in result.output
+    # 輸出不是 terminal 時不顯示進度條。
+    assert progress_bars == []
 
 
 @pytest.mark.usefixtures("token")

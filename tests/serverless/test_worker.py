@@ -25,6 +25,8 @@ from x_media_downloader.serverless.jobs import (
     FileFailure,
     JobRepository,
     JobStatus,
+    SelectionProgress,
+    SelectionStage,
 )
 from x_media_downloader.serverless.worker import (
     MANIFEST_MISSING_ERROR,
@@ -432,6 +434,10 @@ async def test_process_selection_downloads_selected_files_from_manifest(
     assert _zip_entries(s3_client, done.archive_key) == {
         "alice/100/video_2.mp4": b"video"
     }
+    # 最後寫入的進度是下載完、開始打包。
+    assert done.progress == SelectionProgress(
+        SelectionStage.PACKING, done=1, total=1, percent=100
+    )
     # 只下載選取的檔案，網址取自媒體清單；暫存檔案都已清除。
     assert video.call_count == 1
     assert not photo.called

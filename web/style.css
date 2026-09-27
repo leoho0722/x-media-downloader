@@ -374,3 +374,24 @@ dialog.modal .lk-dialog {
 .gallery-actions {
   flex-wrap: wrap;
 }
+
+/* 打包中的進度：進度條與百分比一列，下方為已下載的檔案數。 */
+.gallery-progress {
+  display: grid;
+  gap: var(--spacing-4);
+}
+
+.gallery-progress-row {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-8);
+}
+
+.gallery-progress-row .lk-progress {
+  flex: 1;
+}
+
+.gallery-progress-text {
+  margin: 0;
+  color: var(--text-secondary);
+}

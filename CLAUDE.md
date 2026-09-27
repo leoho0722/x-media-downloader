@@ -54,6 +54,7 @@ CI（`.github/workflows/ci.yml`）會執行上面所有檢查，另外加上 act
 其他模組：
 
 - `cli.py`：Typer 指令 `xmd download`。
+- `progress.py`：CLI 的 Rich 進度條，實作 `downloader.DownloadProgress`；只在 stdout 與 stderr 都是 terminal 時顯示。
 - `config.py`：以 pydantic-settings 讀取 `XMD_*` 環境變數與 `.env`。
 - `logger.py`：XMDLogger。
 
@@ -61,7 +62,7 @@ CI（`.github/workflows/ci.yml`）會執行上面所有檢查，另外加上 act
 
 - `serverless/`：各個 Lambda。
   - API：`api.py`、`admin_api.py`，共用 `apigw.py`。
-  - Worker：`worker.py`。
+  - Worker：`worker.py`；打包進度由 `selection_progress.py` 計算並節流寫進 DynamoDB 的打包紀錄。
   - Cognito 自訂訊息：`messages.py`。
   - 排程寄送邀請：`invitation_sender.py`。
   - AWS client 與設定集中在 `aws.py`，以 `@cache` 建立。
@@ -80,6 +81,7 @@ CI（`.github/workflows/ci.yml`）會執行上面所有檢查，另外加上 act
   - Worker 只把媒體資訊存成 `manifests/{job_id}.json`，key 為 `{作者}_{推文 ID}`，此時不下載媒體。
   - 使用者按下「全部下載」或「下載選取的」之後，Worker 才依清單從 X 的 CDN 下載，打包成 `archives/{job_id}/{selection_id}.zip`。
   - 下載失敗的檔案會略過，並記錄在 `failures`。
+  - 打包進度（`progress`）最多每 2 秒寫入一次；網頁輪詢時顯示進度條。
 - **下載請求格式**：兩者都由 `download_request.py` 驗證。
   - `POST /api/jobs` 的 body 為 `{"urls": [...], "include_quoted": false}`。
   - CLI 的 `urls.json` 只能是 `{"urls": [...]}`，有其他欄位時拒絕；是否下載被引用推文由 `--include-quoted` 決定。
@@ -113,6 +115,7 @@ CI（`.github/workflows/ci.yml`）會執行上面所有檢查，另外加上 act
 - `tests/serverless/conftest.py` 提供 DynamoDB table、S3、SSM、`FakeClock`、`FakeLauncher` 等 fixture。
 - Worker 透過 `serverless/aws.py` 取得的依賴，以 `monkeypatch.setattr(worker, "aws", SimpleNamespace(...))` 替換，寫法見 `tests/serverless/test_worker.py`。
 - Typer 的錯誤訊息放在 Rich 的框線中，CI 上會加色碼並依 80 欄斷行。比對這類訊息時使用 `tests/test_cli.py` 的 `_has_error`。
+- CLI 測試的輸出不是 terminal，不會顯示進度條。要測試進度條時設定 `TTY_COMPATIBLE=1`，並用 `tests/test_cli.py` 的 `progress_bars` fixture 檢查。
 - 新功能與修正都要加上測試。repository 中的範本檔（`.env.example`、`urls.example.json`）都有測試確認可以正確載入，修改範本時要一起更新。
 - CI 對 Web 只檢查 JavaScript 語法。改動 Web 時，用 Playwright 加 Chromium 做端對端檢查，並以 route mock Cognito、API 與 S3。
 

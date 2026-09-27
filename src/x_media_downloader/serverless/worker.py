@@ -25,6 +25,9 @@ from x_media_downloader.serverless.archive import ArchiveStore, build_archive
 from x_media_downloader.serverless.config import ServerlessSettings
 from x_media_downloader.serverless.jobs import FileFailure, JobRepository
 from x_media_downloader.serverless.manifest import Manifest
+from x_media_downloader.serverless.selection_progress import (
+    SelectionProgressReporter,
+)
 from x_media_downloader.service import run_plan, run_tasks
 from x_media_downloader.storage import LocalStorage
 
@@ -176,7 +179,8 @@ async def process_selection(
     """依媒體清單下載使用者要的檔案（全部或選取的），打包成 zip 上傳 S3。
 
     下載失敗的檔案會略過並記錄在選取上；全部都失敗時打包失敗。同一組選取
-    只會被處理一次：狀態不是等待中（例如重複呼叫）時直接略過。
+    只會被處理一次：狀態不是等待中（例如重複呼叫）時直接略過。下載與打包
+    的進度會定期寫進選取紀錄，讓網頁顯示進度條。
 
     Args:
         job_id: 工作 ID。
@@ -204,10 +208,18 @@ async def process_selection(
                 )
                 return
             tasks = manifest.tasks(selection.keys)
+            progress = SelectionProgressReporter(
+                lambda value: repository.update_selection_progress(
+                    job_id, selection_id, value
+                )
+            )
             with tempfile.TemporaryDirectory(dir=work_dir) as temp:
                 media_dir = Path(temp) / "media"
                 results = await run_tasks(
-                    settings, tasks, storage=LocalStorage(media_dir)
+                    settings,
+                    tasks,
+                    storage=LocalStorage(media_dir),
+                    progress=progress,
                 )
                 saved = [
                     (Path(r.location), r.task.key)
@@ -233,6 +245,7 @@ async def process_selection(
                         error=NO_FILES_ERROR,
                     )
                     return
+                progress.packing()
                 path = Path(temp) / "media.zip"
                 count = build_archive(saved, path)
                 size = path.stat().st_size

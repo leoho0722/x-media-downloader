@@ -1,6 +1,7 @@
 """命令列介面。"""
 
 import asyncio
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Annotated, Any, NoReturn
 
@@ -22,6 +23,7 @@ from x_media_downloader.errors import (
     ProviderError,
 )
 from x_media_downloader.logger import LogLevel, configure_logging
+from x_media_downloader.progress import DownloadProgressBar
 from x_media_downloader.service import DownloadReport, run_download
 from x_media_downloader.storage import LocalStorage
 from x_media_downloader.tweet_url import parse_tweet_ids
@@ -156,6 +158,13 @@ def download(
             help="log 加上除錯訊息（每個請求與檔案的細節）。",
         ),
     ] = False,
+    no_progress: Annotated[
+        bool,
+        typer.Option(
+            "--no-progress",
+            help="不顯示進度條；輸出不是 terminal 時會自動關閉。",
+        ),
+    ] = False,
 ) -> None:
     """下載一或多則推文的照片與影片；說明文字由 ``help`` 參數提供。"""
     values = list(urls or [])
@@ -173,30 +182,37 @@ def download(
     settings = _load_settings(
         env_file, output_dir=output_dir, concurrency=concurrency, env=env
     )
-    configure_logging(
-        LogLevel.DEBUG if verbose else settings.log_level,
-        settings.log_format,
+    progress_bar = (
+        nullcontext()
+        if no_progress or not _is_interactive()
+        else DownloadProgressBar(error_console)
     )
-    console.print(
-        f"正在下載 {len(tweet_ids)} 則推文到 "
-        f"[bold]{escape(str(settings.output_dir))}[/]"
-    )
-
-    try:
-        report = asyncio.run(
-            run_download(
-                settings,
-                tweet_ids,
-                storage=LocalStorage(settings.output_dir),
-                include_quoted=include_quoted,
-                overwrite=overwrite,
-                on_result=_print_result,
-            )
+    with progress_bar as progress:
+        # 進度條開始顯示後才設定 log，log 才會印在進度條上方而不會打亂它。
+        configure_logging(
+            LogLevel.DEBUG if verbose else settings.log_level,
+            settings.log_format,
         )
-    except ConfigurationError as exc:
-        _fail(str(exc), EXIT_USAGE)
-    except ProviderError as exc:
-        _fail(str(exc), EXIT_FAILURE)
+        console.print(
+            f"正在下載 {len(tweet_ids)} 則推文到 "
+            f"[bold]{escape(str(settings.output_dir))}[/]"
+        )
+        try:
+            report = asyncio.run(
+                run_download(
+                    settings,
+                    tweet_ids,
+                    storage=LocalStorage(settings.output_dir),
+                    include_quoted=include_quoted,
+                    overwrite=overwrite,
+                    on_result=_print_result,
+                    progress=progress,
+                )
+            )
+        except ConfigurationError as exc:
+            _fail(str(exc), EXIT_USAGE)
+        except ProviderError as exc:
+            _fail(str(exc), EXIT_FAILURE)
 
     _print_summary(report)
     if report.has_failures:
@@ -211,6 +227,19 @@ def _read_urls_file(path: Path) -> tuple[str, ...]:
         raise typer.BadParameter(
             f"{path} 的內容不正確：{exc}", param_hint="--input"
         ) from exc
+
+
+def _is_interactive() -> bool:
+    """回傳 stdout 與 stderr 是否都是可以繪製進度條的 terminal。
+
+    其中一個被導向檔案或 pipe 時不顯示進度條，以免控制字元混進輸出，
+    也避免原本要寫到檔案的內容被印到畫面上。
+    """
+    return (
+        console.is_terminal
+        and error_console.is_terminal
+        and not error_console.is_dumb_terminal
+    )
 
 
 def _load_settings(env_file: Path | None, **overrides: Any) -> Settings:

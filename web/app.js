@@ -425,6 +425,11 @@ async function downloadGalleryFiles(scope) {
   setButtonBusy(button, true, label);
   other.disabled = true;
   shell.announcer.textContent = `正在下載並打包${what}。`;
+  // 很快就完成（例如同一組檔案已經打包過）時不顯示進度，避免閃現。
+  gallery.progressTimer = window.setTimeout(
+    () => renderPackingProgress(gallery.progress, null),
+    PROGRESS_DELAY_MS,
+  );
   try {
     const base = `${JOBS_API}/${job.job_id}/selections`;
     let selection = await callApi("POST", base, { keys });
@@ -434,6 +439,10 @@ async function downloadGalleryFiles(scope) {
       (selection.status === "pending" || selection.status === "running") &&
       Date.now() < deadline
     ) {
+      if (ui.gallery === gallery && selection.progress) {
+        window.clearTimeout(gallery.progressTimer);
+        renderPackingProgress(gallery.progress, selection.progress);
+      }
       await sleep(interval);
       // 下載大檔案可能要一段時間，間隔逐步拉長以免觸發流量限制。
       interval = Math.min(interval + POLL_STEP_MS, POLL_MAX_INTERVAL_MS);
@@ -490,6 +499,9 @@ async function downloadGalleryFiles(scope) {
       error instanceof ApiError && error.status === 429 ? "warning" : "danger";
     showBanner(banner, { tone, message: describeError(error) });
   } finally {
+    window.clearTimeout(gallery.progressTimer);
+    gallery.progress.hidden = true;
+    gallery.progress.replaceChildren();
     gallery.packing = false;
     other.disabled = false;
     setButtonBusy(button, false, label);
@@ -497,6 +509,34 @@ async function downloadGalleryFiles(scope) {
       renderGallerySelection();
     }
   }
+}
+
+/**
+ * 顯示打包進度。下載中顯示百分比與已下載的檔案數；還沒開始下載或正在
+ * 打包 zip 時，不知道還要多久，改用不確定的進度條。
+ * @param {HTMLElement} area 顯示進度的區塊。
+ * @param {null | {stage: string, done: number, total: number, percent: number}} progress
+ *   後端回傳的進度；null 表示 Worker 還沒開始下載。
+ */
+function renderPackingProgress(area, progress) {
+  const downloading = progress?.stage === "downloading";
+  const percent = downloading ? Math.round(progress.percent) : null;
+  let text = "正在準備下載…";
+  if (downloading) {
+    text = `已下載 ${progress.done}/${progress.total} 個檔案`;
+  } else if (progress?.stage === "packing") {
+    text = "檔案都下載好了，正在打包 zip…";
+  }
+  area.hidden = false;
+  area.replaceChildren(
+    LK.h("div", { class: "gallery-progress-row" }, [
+      LK.Progress({ value: percent, ariaLabel: "下載並打包的進度" }),
+      percent === null
+        ? null
+        : LK.h("span", { class: "footnote tabular", text: `${percent}%` }),
+    ]),
+    LK.h("p", { class: "gallery-progress-text footnote", text }),
+  );
 }
 
 /**
@@ -550,6 +590,12 @@ function successView(job, issues) {
     count: LK.h("span", { id: "gallery-count", class: "footnote tabular" }),
     actions: LK.h("div", { class: "lk-card__foot gallery-actions" }),
     banner: LK.h("div", { id: "gallery-banner", class: "form-banner" }),
+    progress: LK.h("div", {
+      id: "gallery-progress",
+      class: "gallery-progress",
+      hidden: true,
+    }),
+    progressTimer: 0,
     tiles: new Map(),
     downloadAll,
     downloadSelected,
@@ -590,6 +636,7 @@ function successView(job, issues) {
     }),
     ui.gallery.banner,
     ui.gallery.actions,
+    ui.gallery.progress,
   );
   renderGallerySelection();
   return nodes;

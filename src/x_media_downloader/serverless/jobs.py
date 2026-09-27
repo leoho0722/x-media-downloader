@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import Any
+from typing import Any, Self
 
 from x_media_downloader.models import FetchFailure
 
@@ -52,6 +52,52 @@ class FileFailure:
         return {"file": self.file, "reason": self.reason}
 
 
+class SelectionStage(StrEnum):
+    """打包中的階段。"""
+
+    DOWNLOADING = "downloading"
+    """正在從 X 的 CDN 下載檔案。"""
+
+    PACKING = "packing"
+    """檔案都下載完了，正在打包 zip 並上傳。"""
+
+
+@dataclass(frozen=True, slots=True)
+class SelectionProgress:
+    """打包中的進度，由 Worker 定期更新。"""
+
+    stage: SelectionStage
+    """目前的階段。"""
+
+    done: int
+    """已結束（下載成功或失敗）的檔案數。"""
+
+    total: int
+    """要下載的檔案數。"""
+
+    percent: int
+    """整體完成的百分比（0 到 100），包含下載中檔案已完成的比例。"""
+
+    def to_payload(self) -> dict[str, Any]:
+        """轉換成 API 回應與 DynamoDB item 使用的內容。"""
+        return {
+            "stage": self.stage.value,
+            "done": self.done,
+            "total": self.total,
+            "percent": self.percent,
+        }
+
+    @classmethod
+    def from_item(cls, item: Mapping[str, Any]) -> Self:
+        """從 DynamoDB 的 map 還原；數字欄位會以 ``Decimal`` 傳回。"""
+        return cls(
+            stage=SelectionStage(item["stage"]),
+            done=int(item["done"]),
+            total=int(item["total"]),
+            percent=int(item["percent"]),
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class Selection:
     """使用者在 Gallery 按下下載時，由 Worker 下載並打包成 zip 的一組檔案。
@@ -85,6 +131,9 @@ class Selection:
 
     error: str | None = None
     """打包失敗的原因。"""
+
+    progress: SelectionProgress | None = None
+    """打包中的進度；Worker 開始下載前為 ``None``。"""
 
 
 def selection_id(keys: Iterable[str]) -> str:
@@ -380,6 +429,34 @@ class JobRepository:
             return False
         return True
 
+    def update_selection_progress(
+        self, job_id: str, selection_id: str, progress: SelectionProgress
+    ) -> bool:
+        """記錄打包中的進度。
+
+        Returns:
+            是否寫入；選取已不在打包中（例如已結束）時不寫入並回傳
+            ``False``。
+        """
+        errors = self._table.meta.client.exceptions
+        try:
+            self._table.update_item(
+                Key={"job_id": job_id},
+                UpdateExpression="SET selections.#id.progress = :progress",
+                ConditionExpression="selections.#id.#status = :running",
+                ExpressionAttributeNames={
+                    "#id": selection_id,
+                    "#status": "status",
+                },
+                ExpressionAttributeValues={
+                    ":progress": progress.to_payload(),
+                    ":running": JobStatus.RUNNING.value,
+                },
+            )
+        except errors.ConditionalCheckFailedException:
+            return False
+        return True
+
     def finish_selection(
         self,
         job_id: str,
@@ -442,6 +519,9 @@ def _selection_item(selection: Selection) -> dict[str, Any]:
         "saved": selection.saved,
         "failures": [f.to_payload() for f in selection.failures],
         "error": selection.error,
+        "progress": (
+            selection.progress.to_payload() if selection.progress else None
+        ),
     }
 
 
@@ -462,6 +542,11 @@ def _selection_from_item(
             for f in item.get("failures", [])
         ),
         error=item.get("error"),
+        progress=(
+            SelectionProgress.from_item(item["progress"])
+            if item.get("progress")
+            else None
+        ),
     )
 
 

@@ -96,6 +96,18 @@ uv run xmd download -i urls.json --include-quoted
 完成：已儲存 2、已略過 0、失敗 0。
 ```
 
+在 terminal 中執行時，下載期間會以 Rich 顯示進度條：上方為總進度（已完成的檔案數與百分比；取得推文期間以動畫表示），下方列出正在下載的檔案（最多等於並行數），各自顯示百分比、大小、速度與剩餘時間。完成的檔案與 log 照常印在進度條上方，下載結束後進度條會清除：
+
+```text
+已儲存 someone/1234567890123456789/image_1.jpg
+總進度                           ━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━━━━━━━━━━━━━━━━  50% 1/2
+…1234567890123456789/video_2.mp4 ━━━━━━━━━━━━━━━━━━━╸━━━━━━━━━━━━━━━━━━━━━━━━━  45% 12.2/27.0 MB 3.2 MB/s 0:00:05
+```
+
+- stdout 或 stderr 被導向檔案或 pipe 時自動不顯示進度條，輸出與先前相同；在 terminal 中也可以用 `--no-progress` 關閉。
+- 檔案大小取自 CDN 回應的 `Content-Length`；沒有時只顯示已下載的大小。重試時該檔案的進度從 0 重新開始。
+- 檔案路徑太長時省略開頭，保留推文 ID 與檔名。
+
 檔案存放規則為 `{XMD_OUTPUT_DIR}/{screen_name}/{tweet_id}/{類型}_{n}.{ext}`：每則推文一個資料夾；類型為 `image`（照片）、`video`（影片）或 `gif`（GIF，存成 mp4）；`n` 為媒體在推文中的順序（從 1 起算），因此同一則推文的檔名不會重複，排序也與推文一致。例如：
 
 ```text
@@ -117,6 +129,7 @@ downloads/bob/9876543210/gif_1.mp4
 | `-e, --env` | 使用哪一組 X API 憑證：`dev` 或 `prod`（預設 `XMD_ENV` 或 `dev`） |
 | `--env-file` | 改用指定的設定檔，取代 `./.env` |
 | `-v, --verbose` | log 加上除錯訊息（每個請求與檔案的細節） |
+| `--no-progress` | 不顯示進度條（輸出不是 terminal 時會自動關閉） |
 
 結束代碼：`0` 全部成功（含略過已存在的檔案）、`1` 有推文或檔案失敗、`2` 參數或設定錯誤。
 
@@ -181,7 +194,7 @@ flowchart LR
 2. Web 介面送出 `POST /api/jobs`，API Lambda 先扣除使用者今天的配額，再建立工作（DynamoDB）並**非同步**呼叫 Worker Lambda，立即回應工作 ID。
 3. Worker Lambda 從 SSM 讀取 Bearer Token，透過 X API 取得推文，重用第一版的畫質選擇（`service.run_plan`）找出每個媒體最高畫質的網址，存成**媒體清單** JSON（`manifests/<工作 ID>.json`）後更新工作狀態。這時**還沒有下載任何媒體**。
 4. Web 介面輪詢 `GET /api/jobs/{job_id}`（間隔 2 秒起逐步拉長到 10 秒）；完成後 API 讀取媒體清單一併回傳，Web 介面顯示 **Gallery**：縮圖網格（照片、影片、GIF），可以勾選要下載的檔案，或「全部下載（zip）」。每位使用者只能查詢自己的工作。
-5. 使用者按下「全部下載」或「下載選取的 N 個」時，Web 介面才送出 `POST /api/jobs/{job_id}/selections`（全部下載時為所有檔案）。Worker 從媒體清單取得這些檔案的網址，重用第一版的下載器（`service.run_tasks`）從 X 的 CDN 下載，打包成 zip（`archives/`）；下載失敗的檔案會略過並列出，全部失敗時才算失敗。Web 介面輪詢到完成後自動開始下載。同一組檔案只會打包一次，之後再按直接沿用。
+5. 使用者按下「全部下載」或「下載選取的 N 個」時，Web 介面才送出 `POST /api/jobs/{job_id}/selections`（全部下載時為所有檔案）。Worker 從媒體清單取得這些檔案的網址，重用第一版的下載器（`service.run_tasks`）從 X 的 CDN 下載，打包成 zip（`archives/`）；下載失敗的檔案會略過並列出，全部失敗時才算失敗。Worker 最多每 2 秒把進度寫進打包紀錄，Web 介面輪詢時顯示進度條與已下載的檔案數，輪詢到完成後自動開始下載。同一組檔案只會打包一次，之後再按直接沿用。
 
 邀請使用者（管理員）：
 
@@ -309,7 +322,7 @@ GitHub Actions 以 **OIDC** 取得暫時的 AWS 憑證，GitHub 上不存放任�
 - `web/vendor/leokit/`：LeoKit **v0.1.0**（目前最新版）的建置產物：`tokens.css`（語意 token）、`leokit.css`（`.lk-*` 元件樣式）、`leokit.iife.js`（`window.LeoKit` 元件工廠）。
 - 畫面全部由 LeoKit 元件組成：`AppBar`、`Card`、`EmptyState`、`Tip`、`TextField`、`Checkbox`、`Button`、`Spinner`、`Badge`、`Progress`、`Banner`、`List`／`ListRow`；管理後台另外使用 `Table`、`Chip`、`Tabs`、`Combobox`、`Dialog`。
 - 檔案：`auth.js`（登入）、`common.js`（API 呼叫、欄位、對話框等共用工具）、`admin.js`（管理後台）、`app.js`（下載頁、Gallery、登入畫面與路由）。
-- **Gallery**：工作完成後依媒體清單以縮圖網格列出所有檔案（影片與 GIF 標示種類與長度，縮圖載入失敗時改顯示種類）。每個縮圖都是可切換的按鈕（`aria-pressed`，鍵盤也能勾選），有「全選」與「取消全選」。沒有勾選時「全部下載（zip）」是主要按鈕；勾選後改由「下載選取的 N 個」擔任主要按鈕，畫面上只有一個主要按鈕。按下後才請後端下載並打包 zip，打包期間按鈕顯示載入狀態，另一個下載按鈕暫時停用；部分檔案下載失敗時以警告列出。
+- **Gallery**：工作完成後依媒體清單以縮圖網格列出所有檔案（影片與 GIF 標示種類與長度，縮圖載入失敗時改顯示種類）。每個縮圖都是可切換的按鈕（`aria-pressed`，鍵盤也能勾選），有「全選」與「取消全選」。沒有勾選時「全部下載（zip）」是主要按鈕；勾選後改由「下載選取的 N 個」擔任主要按鈕，畫面上只有一個主要按鈕。按下後才請後端下載並打包 zip，打包期間按鈕顯示載入狀態，另一個下載按鈕暫時停用，下方顯示進度條：下載中為百分比與「已下載 3/10 個檔案」，Worker 還沒開始或正在打包 zip 時改為不確定的進度條（超過 1 秒才顯示，已打包過的檔案組不會閃現）；部分檔案下載失敗時以警告列出。
 - 主題跟隨系統的淺色／深色設定；深色主題的卡片改用 flat（LeoKit Card 規範）。
 - 依 LeoKit 規範處理：欄位錯誤態（紅框加圖示加文字，焦點移到錯誤欄位）、狀態以圖示加文字的 `Badge` 表達、超過 1 秒才顯示進度條、畫面上只保留一個主要按鈕。
 
@@ -406,7 +419,23 @@ scripts/update-leokit.sh v0.2.0   # 省略參數則重新建置 VERSION 記錄�
 
 `POST /api/jobs/{job_id}/selections`：依媒體清單下載要的檔案並打包成 zip，body 為 `{"keys": ["alice/1234567890123456789/video_2.mp4"]}`，回應 `202`。「全部下載」時 `keys` 為所有檔案。`keys` 必須是媒體清單中的 `file`；同一組檔案（不論順序）會沿用同一次打包，每個工作最多打包 20 組不同的檔案（超過回應 `429`），工作還沒完成時回應 `409`。
 
-`GET /api/jobs/{job_id}/selections/{selection_id}`：查詢打包狀態（`pending`、`running`、`succeeded`、`failed`）；`saved` 為放進 zip 的檔案數，`failures` 列出下載失敗的檔案（`{"file": …, "reason": …}`），完成時附上 `download_url` 與 `download_expires_at`。下載檔名為 `x-media-<建立時間>.zip`，只選取部分檔案時為 `x-media-<建立時間>-selected-<檔案數>.zip`。
+`GET /api/jobs/{job_id}/selections/{selection_id}`：查詢打包狀態（`pending`、`running`、`succeeded`、`failed`）；`progress` 為 Worker 回報的進度（開始下載前為 `null`），`saved` 為放進 zip 的檔案數，`failures` 列出下載失敗的檔案（`{"file": …, "reason": …}`），完成時附上 `download_url` 與 `download_expires_at`。下載檔名為 `x-media-<建立時間>.zip`，只選取部分檔案時為 `x-media-<建立時間>-selected-<檔案數>.zip`。
+
+打包中的回應（Worker 最多每 2 秒更新一次 `progress`）：
+
+```json
+{
+  "selection_id": "fedcba9876543210",
+  "status": "running",
+  "files": 10,
+  "progress": {"stage": "downloading", "done": 3, "total": 10, "percent": 45}
+}
+```
+
+- `stage`：`downloading`（從 X 的 CDN 下載中）或 `packing`（檔案都下載完了，正在打包 zip 並上傳，`percent` 為 `100`）。
+- `done`：已結束（成功或失敗）的檔案數；`total`：要下載的檔案數。
+- `percent`：（`done` + 下載中檔案已完成的比例）÷ `total`，大影片下載中也會前進；不知道大小的檔案在結束前以 0 計算。
+- 打包結束後保留最後一次的進度。
 
 ## Log（XMDLogger）
 
@@ -455,7 +484,8 @@ fields @timestamp, level_label, logger, message
 | `providers/x_api_provider.py` | X API v2 實作：一次最多查 100 則、錯誤轉換（401／429／網路錯誤） |
 | `quality.py` | 照片 `name=orig` 改寫、影片最高位元率挑選 |
 | `naming.py` | 產生 `{screen_name}/{tweet_id}/{類型}_{n}.{ext}` 儲存鍵 |
-| `downloader.py` | 並行下載、暫時性錯誤重試、略過已存在的檔案 |
+| `downloader.py` | 並行下載、暫時性錯誤重試、略過已存在的檔案；以 `DownloadProgress` 回報每個檔案的下載進度 |
+| `progress.py` | CLI 的 Rich 進度條：總進度與正在下載的檔案 |
 | `storage.py` | `Storage` 介面與本機實作（先寫 `.part` 再改名，避免殘留不完整檔案） |
 | `service.py` | 串接 Provider → 下載規劃 → 下載，CLI 與 Lambda 共用（Lambda 分成只取清單的 `run_plan` 與只下載指定檔案的 `run_tasks`） |
 | `cli.py` | 第一版 Typer CLI |
@@ -467,6 +497,7 @@ fields @timestamp, level_label, logger, message
 | `serverless/credentials.py` | X API Bearer Token 的狀態與更換（SSM SecureString） |
 | `serverless/worker.py` | 第二版 Worker Lambda：取得推文並儲存媒體清單；按下下載時依清單下載並打包 zip |
 | `serverless/jobs.py` | 下載工作模型與 DynamoDB 儲存庫 |
+| `serverless/selection_progress.py` | Worker 打包時的進度：計算百分比並節流寫進打包紀錄 |
 | `serverless/usage.py` | 每人每日配額（DynamoDB 條件式計數）與 Cognito 的每日寄信額度 |
 | `serverless/invitations.py` | 邀請使用者：Cognito 建立帳號／重寄、寄信額度用完時排程 |
 | `serverless/messages.py` | Cognito 自訂訊息 Lambda：附網址的邀請信、記錄寄信數量 |

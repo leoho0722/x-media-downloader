@@ -24,6 +24,8 @@ from x_media_downloader.serverless.jobs import (
     FileFailure,
     JobRepository,
     JobStatus,
+    SelectionProgress,
+    SelectionStage,
 )
 from x_media_downloader.serverless.manifest import Manifest
 
@@ -772,8 +774,25 @@ def test_get_selection(
         handle_request(_get_selection(job_id, selection_id), dependencies)
     )
     assert pending["status"] == "pending"
+    assert pending["progress"] is None
 
     dependencies.repository.mark_selection_running(job_id, selection_id)
+    dependencies.repository.update_selection_progress(
+        job_id,
+        selection_id,
+        SelectionProgress(SelectionStage.DOWNLOADING, 0, 1, 40),
+    )
+    running = _body(
+        handle_request(_get_selection(job_id, selection_id), dependencies)
+    )
+    assert running["status"] == "running"
+    assert running["progress"] == {
+        "stage": "downloading",
+        "done": 0,
+        "total": 1,
+        "percent": 40,
+    }
+
     dependencies.repository.finish_selection(
         job_id,
         selection_id,

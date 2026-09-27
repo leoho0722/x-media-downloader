@@ -12,6 +12,7 @@ import httpx
 from x_media_downloader import __version__
 from x_media_downloader.config import Settings
 from x_media_downloader.downloader import (
+    DownloadProgress,
     DownloadResult,
     DownloadStatus,
     DownloadTask,
@@ -191,6 +192,7 @@ async def run_download(
     include_quoted: bool = False,
     overwrite: bool = False,
     on_result: ResultCallback | None = None,
+    progress: DownloadProgress | None = None,
 ) -> DownloadReport:
     """組裝 HTTP 客戶端、Provider 與下載器，然後執行下載。
 
@@ -209,6 +211,7 @@ async def run_download(
             overwrite=overwrite,
             retries=settings.retries,
             on_result=on_result,
+            progress=progress,
         )
         return await download_tweets(
             tweet_ids,
@@ -247,6 +250,7 @@ async def run_tasks(
     tasks: Sequence[DownloadTask],
     *,
     storage: Storage,
+    progress: DownloadProgress | None = None,
 ) -> list[DownloadResult]:
     """組裝 HTTP 客戶端與下載器，下載指定的任務（不需要 X API）。"""
     async with _http_client(settings) as http:
@@ -255,6 +259,7 @@ async def run_tasks(
             storage,
             concurrency=settings.concurrency,
             retries=settings.retries,
+            progress=progress,
         )
         results = await downloader.download_all(tasks)
     logger.info(

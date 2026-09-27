@@ -1,7 +1,7 @@
 """媒體下載器的測試。"""
 
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 
 import httpx
@@ -9,6 +9,7 @@ import pytest
 import respx
 
 from x_media_downloader.downloader import (
+    DownloadProgress,
     DownloadResult,
     DownloadStatus,
     DownloadTask,
@@ -54,6 +55,7 @@ def _downloader(
     overwrite: bool = False,
     retries: int = 2,
     on_result: ResultCallback | None = None,
+    progress: DownloadProgress | None = None,
 ) -> MediaDownloader:
     """建立不等待重試間隔的下載器。"""
     return MediaDownloader(
@@ -64,7 +66,46 @@ def _downloader(
         retries=retries,
         retry_backoff=0,
         on_result=on_result,
+        progress=progress,
     )
+
+
+class RecordingProgress:
+    """記錄收到的進度事件。"""
+
+    def __init__(self) -> None:
+        """建立空的紀錄。"""
+        self.started: list[str] = []
+        """``start`` 收到的任務（儲存鍵）。"""
+
+        self.updates: list[tuple[str, int, int | None]] = []
+        """``update`` 收到的（儲存鍵、已下載、總大小）。"""
+
+        self.finished: list[tuple[str, DownloadStatus]] = []
+        """``finish`` 收到的（儲存鍵、結果）。"""
+
+    def start(self, tasks: Sequence[DownloadTask]) -> None:
+        """記錄開始的任務。"""
+        self.started = [task.key for task in tasks]
+
+    def update(
+        self, task: DownloadTask, downloaded: int, total: int | None
+    ) -> None:
+        """記錄單一檔案的進度。"""
+        self.updates.append((task.key, downloaded, total))
+
+    def finish(self, result: DownloadResult) -> None:
+        """記錄結束的任務。"""
+        self.finished.append((result.task.key, result.status))
+
+
+class BrokenStream(httpx.AsyncByteStream):
+    """送出一段資料後連線中斷的回應內容。"""
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        """送出 ``abc`` 後拋出 :class:`httpx.ReadError`。"""
+        yield b"abc"
+        raise httpx.ReadError("連線中斷")
 
 
 async def test_download_saves_file(
@@ -191,6 +232,76 @@ async def test_download_all_reports_every_result(
     assert sorted(r.task.key for r in seen) == [
         "alice/1/image_1.jpg",
         "alice/1/video_2.mp4",
+    ]
+
+
+async def test_download_all_reports_progress(
+    http: httpx.AsyncClient, tmp_path: Path, respx_mock: respx.MockRouter
+) -> None:
+    respx_mock.get(PHOTO_URL).respond(content=b"0123456789")
+    existing = tmp_path / "alice" / "1" / "video_2.mp4"
+    existing.parent.mkdir(parents=True)
+    existing.write_bytes(b"old")
+    progress = RecordingProgress()
+    tasks = [_task(), _task(url=VIDEO_URL, key="alice/1/video_2.mp4")]
+
+    await _downloader(http, tmp_path, progress=progress).download_all(tasks)
+
+    assert progress.started == ["alice/1/image_1.jpg", "alice/1/video_2.mp4"]
+    # 收到回應時從 0 開始，最後等於 Content-Length；略過的檔案沒有進度。
+    assert progress.updates[0] == ("alice/1/image_1.jpg", 0, 10)
+    assert progress.updates[-1] == ("alice/1/image_1.jpg", 10, 10)
+    assert {key for key, _, _ in progress.updates} == {"alice/1/image_1.jpg"}
+    assert sorted(progress.finished) == [
+        ("alice/1/image_1.jpg", DownloadStatus.SAVED),
+        ("alice/1/video_2.mp4", DownloadStatus.SKIPPED),
+    ]
+
+
+async def test_progress_restarts_when_retrying(
+    http: httpx.AsyncClient, tmp_path: Path, respx_mock: respx.MockRouter
+) -> None:
+    respx_mock.get(PHOTO_URL).mock(
+        side_effect=[
+            httpx.Response(
+                200, headers={"Content-Length": "6"}, stream=BrokenStream()
+            ),
+            httpx.Response(200, content=b"abcdef"),
+        ]
+    )
+    progress = RecordingProgress()
+
+    results = await _downloader(
+        http, tmp_path, progress=progress
+    ).download_all([_task()])
+
+    assert results[0].status is DownloadStatus.SAVED
+    assert [(done, total) for _, done, total in progress.updates] == [
+        (0, 6),
+        (3, 6),
+        (0, 6),
+        (6, 6),
+    ]
+
+
+async def test_progress_without_content_length(
+    http: httpx.AsyncClient, tmp_path: Path, respx_mock: respx.MockRouter
+) -> None:
+    async def chunks() -> AsyncIterator[bytes]:
+        yield b"abc"
+        yield b"de"
+
+    respx_mock.get(PHOTO_URL).respond(content=chunks())
+    progress = RecordingProgress()
+
+    await _downloader(http, tmp_path, progress=progress).download_all(
+        [_task()]
+    )
+
+    assert [(done, total) for _, done, total in progress.updates] == [
+        (0, None),
+        (3, None),
+        (5, None),
     ]
 
 

@@ -1,9 +1,11 @@
 """透過共用的 ``httpx.AsyncClient`` 並行下載媒體。"""
 
 import asyncio
-from collections.abc import Callable, Iterable
+from collections.abc import AsyncGenerator, Callable, Iterable, Sequence
+from contextlib import aclosing
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Protocol
 
 import httpx
 
@@ -78,6 +80,29 @@ type ResultCallback = Callable[[DownloadResult], None]
 """每完成一個下載任務就會被呼叫的回呼函式型別。"""
 
 
+class DownloadProgress(Protocol):
+    """接收下載進度的對象，例如 CLI 的進度條或 Worker 的打包進度。
+
+    :class:`MediaDownloader` 依序呼叫：一批任務開始時呼叫 :meth:`start`；
+    每個檔案收到回應時與每收到一段資料後呼叫 :meth:`update`（重試時會從
+    0 重新開始）；每個任務結束（成功、略過或失敗）時呼叫 :meth:`finish`。
+    """
+
+    def start(self, tasks: Sequence[DownloadTask]) -> None:
+        """開始下載一批任務。"""
+        ...
+
+    def update(
+        self, task: DownloadTask, downloaded: int, total: int | None
+    ) -> None:
+        """回報單一檔案已下載的位元組數；``total`` 不明時為 ``None``。"""
+        ...
+
+    def finish(self, result: DownloadResult) -> None:
+        """單一任務結束。"""
+        ...
+
+
 class MediaDownloader:
     """下載媒體檔案並交給 :class:`Storage` 儲存。
 
@@ -95,6 +120,7 @@ class MediaDownloader:
         retries: int = 2,
         retry_backoff: float = 1.0,
         on_result: ResultCallback | None = None,
+        progress: DownloadProgress | None = None,
     ) -> None:
         """建立下載器。
 
@@ -106,6 +132,7 @@ class MediaDownloader:
             retries: 暫時性錯誤的最大重試次數。
             retry_backoff: 第一次重試前等待的秒數，之後每次加倍。
             on_result: 每完成一個任務就呼叫的回呼函式。
+            progress: 接收下載進度的對象。
 
         Raises:
             ValueError: ``concurrency`` 小於 1。
@@ -119,6 +146,7 @@ class MediaDownloader:
         self._retries = retries
         self._retry_backoff = retry_backoff
         self._on_result = on_result
+        self._progress = progress
 
     async def download_all(
         self, tasks: Iterable[DownloadTask]
@@ -127,11 +155,16 @@ class MediaDownloader:
 
         回傳的結果順序與 ``tasks`` 相同。
         """
+        tasks = list(tasks)
+        if self._progress is not None:
+            self._progress.start(tasks)
         semaphore = asyncio.Semaphore(self._concurrency)
 
         async def run(task: DownloadTask) -> DownloadResult:
             async with semaphore:
                 result = await self.download(task)
+            if self._progress is not None:
+                self._progress.finish(result)
             if self._on_result is not None:
                 self._on_result(result)
             return result
@@ -185,4 +218,34 @@ class MediaDownloader:
         """以串流方式下載並儲存，回傳儲存位置。"""
         async with self._http.stream("GET", task.url) as response:
             response.raise_for_status()
-            return await self._storage.save(task.key, response.aiter_bytes())
+            if self._progress is None:
+                return await self._storage.save(
+                    task.key, response.aiter_bytes()
+                )
+            chunks = _report_progress(response, task, self._progress)
+            async with aclosing(chunks):
+                return await self._storage.save(task.key, chunks)
+
+
+async def _report_progress(
+    response: httpx.Response, task: DownloadTask, progress: DownloadProgress
+) -> AsyncGenerator[bytes]:
+    """轉交回應的資料，並在每段資料後回報已下載的位元組數。
+
+    以 ``num_bytes_downloaded``（解壓縮前的位元組數）計算，與
+    ``Content-Length`` 的單位一致。
+    """
+    total = _content_length(response)
+    progress.update(task, 0, total)
+    async for chunk in response.aiter_bytes():
+        progress.update(task, response.num_bytes_downloaded, total)
+        yield chunk
+
+
+def _content_length(response: httpx.Response) -> int | None:
+    """回傳回應的 ``Content-Length``；沒有或格式不正確時回傳 ``None``。"""
+    try:
+        length = int(response.headers["Content-Length"])
+    except KeyError, ValueError:
+        return None
+    return length if length >= 0 else None

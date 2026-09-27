@@ -13,6 +13,8 @@ from x_media_downloader.serverless.jobs import (
     JobStatus,
     Selection,
     SelectionLimitError,
+    SelectionProgress,
+    SelectionStage,
     selection_id,
 )
 
@@ -246,6 +248,46 @@ def test_selection_lifecycle(
     assert done.failures == (FileFailure("alice/100/video_2.mp4", "HTTP 403"),)
     assert done.error is None
     assert done.updated_at == NOW + timedelta(seconds=5)
+
+
+def test_selection_progress_is_recorded_while_running(
+    repository: JobRepository,
+) -> None:
+    job = repository.create(["100"], include_quoted=False, owner=USER)
+    selection, _ = repository.create_selection(
+        job.id, ["a", "b"], stale_after=STALE_AFTER
+    )
+    progress = SelectionProgress(
+        stage=SelectionStage.DOWNLOADING, done=1, total=2, percent=65
+    )
+
+    # 還沒開始打包時不寫入。
+    assert not repository.update_selection_progress(
+        job.id, selection.id, progress
+    )
+    repository.mark_selection_running(job.id, selection.id)
+    assert repository.update_selection_progress(job.id, selection.id, progress)
+
+    stored = repository.get(job.id)
+    assert stored is not None
+    running = stored.selection(selection.id)
+    assert running is not None
+    assert running.progress == progress
+
+    # 結束後保留最後的進度，但不再寫入。
+    repository.finish_selection(
+        job.id, selection.id, archive_key="archives/x/y.zip", saved=2
+    )
+    assert not repository.update_selection_progress(
+        job.id,
+        selection.id,
+        SelectionProgress(SelectionStage.PACKING, 2, 2, 100),
+    )
+    stored = repository.get(job.id)
+    assert stored is not None
+    finished = stored.selection(selection.id)
+    assert finished is not None
+    assert finished.progress == progress
 
 
 def test_finish_selection_without_archive_is_failure(
