@@ -19,6 +19,7 @@ from x_media_downloader.downloader import (
     ResultCallback,
 )
 from x_media_downloader.errors import MediaResolutionError
+from x_media_downloader.logger import get_logger
 from x_media_downloader.models import FetchFailure, Tweet
 from x_media_downloader.naming import media_key
 from x_media_downloader.providers.base import TweetProvider
@@ -28,6 +29,9 @@ from x_media_downloader.storage import Storage
 
 USER_AGENT = f"x-media-downloader/{__version__}"
 """HTTP 請求使用的 User-Agent。"""
+
+logger = get_logger("service")
+"""本模組的 logger。"""
 
 
 @dataclass(slots=True)
@@ -119,14 +123,40 @@ async def download_tweets(
     include_quoted: bool = False,
 ) -> DownloadReport:
     """取得推文並下載其所有媒體。"""
+    logger.info(
+        "開始下載推文媒體",
+        tweets=len(tweet_ids),
+        include_quoted=include_quoted,
+    )
     fetched = await provider.get_tweets(tweet_ids)
+    for failure in fetched.failures:
+        logger.warning(
+            "無法取得推文", tweet_id=failure.tweet_id, reason=failure.reason
+        )
     plan = plan_downloads(fetched.tweets, include_quoted=include_quoted)
+    for failure in plan.failures:
+        logger.warning(
+            "媒體沒有可下載的版本",
+            tweet_id=failure.tweet_id,
+            reason=failure.reason,
+        )
+    for tweet_id in plan.tweets_without_media:
+        logger.info("推文沒有媒體", tweet_id=tweet_id)
+
     results = await downloader.download_all(plan.tasks)
-    return DownloadReport(
+    report = DownloadReport(
         results=results,
         failures=[*fetched.failures, *plan.failures],
         tweets_without_media=plan.tweets_without_media,
     )
+    logger.info(
+        "下載完成",
+        saved=report.count(DownloadStatus.SAVED),
+        skipped=report.count(DownloadStatus.SKIPPED),
+        failed=report.count(DownloadStatus.FAILED),
+        unavailable=len(report.failures),
+    )
+    return report
 
 
 async def run_download(

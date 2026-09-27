@@ -2,12 +2,14 @@
 
 import base64
 import json
+import logging
 from typing import Any
 
 import boto3
 import pytest
 from botocore.stub import Stubber
 
+from x_media_downloader.logger import record_fields
 from x_media_downloader.serverless import aws
 from x_media_downloader.serverless.api import (
     ApiDependencies,
@@ -328,3 +330,19 @@ def test_handler_requires_worker_function(
 
     with pytest.raises(RuntimeError, match="XMD_WORKER_FUNCTION"):
         handler(_get("0" * 32), None)
+
+
+def test_create_job_is_logged(
+    dependencies: ApiDependencies, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="xmd")
+
+    response = handle_request(_post({"urls": ["1", "2"]}), dependencies)
+
+    [record] = [r for r in caplog.records if r.name == "xmd.api"]
+    assert record.getMessage() == "已建立下載工作"
+    assert record_fields(record) == {
+        "job_id": _body(response)["job_id"],
+        "tweets": 2,
+        "include_quoted": False,
+    }

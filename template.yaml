@@ -63,6 +63,15 @@ Parameters:
     MinValue: 512
     MaxValue: 10240
     Description: Worker Lambda 的 /tmp 空間（MB），需容納一次下載的所有媒體。
+  LogLevel:
+    Type: String
+    Default: INFO
+    AllowedValues:
+      - DEBUG
+      - INFO
+      - WARNING
+      - ERROR
+    Description: XMDLogger 寫到 CloudWatch Logs 的最低等級。
 
 Globals:
   Function:
@@ -77,6 +86,7 @@ Globals:
         XMD_MAX_TWEETS_PER_JOB: !Ref MaxTweetsPerJob
         XMD_DOWNLOAD_URL_EXPIRES: !Ref DownloadUrlExpiresSeconds
         XMD_JOB_RETENTION_DAYS: !Ref ArchiveRetentionDays
+        XMD_LOG_LEVEL: !Ref LogLevel
   Api:
     # 避免 SAM 額外建立名為 Stage 的 stage。
     OpenApiVersion: "3.0.1"

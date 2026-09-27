@@ -2,8 +2,10 @@
 
 from pathlib import Path
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from x_media_downloader.logger import LogFormat, LogLevel
 
 
 class Settings(BaseSettings):
@@ -35,3 +37,24 @@ class Settings(BaseSettings):
 
     x_api_bearer_token: SecretStr | None = None
     """X API v2 的 App-only Bearer Token（``XMD_X_API_BEARER_TOKEN``）。"""
+
+    log_level: LogLevel | None = None
+    """最低 log 等級（``XMD_LOG_LEVEL``）。
+
+    未設定時 CLI 為 ``WARNING``（可用 ``-v`` 調整）、Lambda 為 ``INFO``。
+    """
+
+    log_format: LogFormat = LogFormat.AUTO
+    """log 輸出格式（``XMD_LOG_FORMAT``）：``auto``、``text`` 或 ``json``。"""
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _normalize_log_level(cls, value: object) -> object:
+        """讓 ``XMD_LOG_LEVEL`` 不分大小寫。"""
+        return value.upper() if isinstance(value, str) else value
+
+    @field_validator("log_format", mode="before")
+    @classmethod
+    def _normalize_log_format(cls, value: object) -> object:
+        """讓 ``XMD_LOG_FORMAT`` 不分大小寫。"""
+        return value.lower() if isinstance(value, str) else value

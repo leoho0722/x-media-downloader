@@ -1,8 +1,10 @@
 """Worker Lambda 的測試。"""
 
 import io
+import json
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import anyio
@@ -292,6 +294,7 @@ def test_handler_reads_token_from_ssm(
     jobs_table: Any,
     s3_client: Any,
     respx_mock: respx.MockRouter,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     boto3.client("ssm", region_name=REGION).put_parameter(
         Name=TOKEN_PARAMETER, Value="from-ssm", Type="SecureString"
@@ -299,13 +302,14 @@ def test_handler_reads_token_from_ssm(
     monkeypatch.setenv("XMD_JOBS_TABLE", JOBS_TABLE)
     monkeypatch.setenv("XMD_ARCHIVE_BUCKET", ARCHIVE_BUCKET)
     monkeypatch.setenv("XMD_X_API_BEARER_TOKEN_PARAMETER", TOKEN_PARAMETER)
+    monkeypatch.setenv("AWS_LAMBDA_FUNCTION_NAME", "xmd-worker")
     aws.reset()
     api = respx_mock.get(TWEETS_URL).respond(json=LOOKUP_RESPONSE)
     respx_mock.get(PHOTO_URL).respond(content=b"photo")
     respx_mock.get(VIDEO_URL).respond(content=b"video")
     job = aws.job_repository().create(["100"], include_quoted=False)
 
-    handler({"job_id": job.id}, None)
+    handler({"job_id": job.id}, SimpleNamespace(aws_request_id="req-1"))
 
     done = aws.job_repository().get(job.id)
     assert done is not None
@@ -313,3 +317,19 @@ def test_handler_reads_token_from_ssm(
     assert api.calls.last.request.headers["Authorization"] == (
         "Bearer from-ssm"
     )
+    # 在 Lambda 上每行都是 JSON，並帶著 job_id 與 aws_request_id。
+    logs = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    messages = [log["message"] for log in logs]
+    assert messages[0] == "開始處理下載工作"
+    assert "已上傳 zip 檔" in messages
+    assert messages[-1] == "下載工作完成"
+    worker_logs = [log for log in logs if log["logger"] == "worker"]
+    assert all(log["job_id"] == job.id for log in worker_logs)
+    assert all(log["aws_request_id"] == "req-1" for log in logs)
+    assert worker_logs[-1] == {
+        **worker_logs[-1],
+        "level": "INFO",
+        "level_label": "資訊",
+        "saved": 2,
+        "failures": 0,
+    }

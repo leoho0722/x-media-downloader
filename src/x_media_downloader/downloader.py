@@ -7,8 +7,12 @@ from enum import StrEnum
 
 import httpx
 
+from x_media_downloader.logger import get_logger
 from x_media_downloader.models import MediaType
 from x_media_downloader.storage import Storage
+
+logger = get_logger("downloader")
+"""本模組的 logger。"""
 
 RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 """視為暫時性錯誤、值得重試的 HTTP 狀態碼。"""
@@ -130,10 +134,12 @@ class MediaDownloader:
     async def download(self, task: DownloadTask) -> DownloadResult:
         """下載單一任務，並重試暫時性錯誤。"""
         if not self._overwrite and await self._storage.exists(task.key):
+            logger.info("略過已存在的檔案", key=task.key)
             return DownloadResult(task, DownloadStatus.SKIPPED)
 
         attempt = 0
         while True:
+            logger.debug("開始下載", key=task.key, url=task.url)
             try:
                 location = await self._fetch(task)
             except httpx.HTTPStatusError as exc:
@@ -147,14 +153,24 @@ class MediaDownloader:
                 retryable = False
                 error = f"無法儲存檔案：{exc}"
             else:
+                logger.debug("已儲存檔案", key=task.key, location=location)
                 return DownloadResult(
                     task, DownloadStatus.SAVED, location=location
                 )
 
             if not retryable or attempt >= self._retries:
+                logger.error("下載失敗", key=task.key, error=error)
                 return DownloadResult(task, DownloadStatus.FAILED, error=error)
-            await asyncio.sleep(self._retry_backoff * 2**attempt)
+            delay = self._retry_backoff * 2**attempt
             attempt += 1
+            logger.warning(
+                "下載失敗，稍後重試",
+                key=task.key,
+                error=error,
+                attempt=attempt,
+                wait_seconds=delay,
+            )
+            await asyncio.sleep(delay)
 
     async def _fetch(self, task: DownloadTask) -> str:
         """以串流方式下載並儲存，回傳儲存位置。"""

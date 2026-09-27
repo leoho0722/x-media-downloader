@@ -12,6 +12,7 @@ from x_media_downloader.errors import (
     ProviderError,
     RateLimitError,
 )
+from x_media_downloader.logger import get_logger
 from x_media_downloader.models import (
     FetchFailure,
     FetchResult,
@@ -21,6 +22,9 @@ from x_media_downloader.models import (
     VideoVariant,
 )
 from x_media_downloader.providers.base import TweetProvider
+
+logger = get_logger("x_api")
+"""本模組的 logger。"""
 
 type JSON = dict[str, Any]
 """X API 回應中的 JSON 物件型別。"""
@@ -101,8 +105,16 @@ class XApiProvider(TweetProvider):
         """
         result = FetchResult()
         for chunk in batched(tweet_ids, MAX_IDS_PER_REQUEST, strict=False):
+            logger.debug("查詢 X API", tweets=len(chunk))
             payload = await self._lookup(chunk)
-            result.extend(_parse_lookup(payload, chunk))
+            parsed = _parse_lookup(payload, chunk)
+            logger.info(
+                "X API 回傳推文",
+                requested=len(chunk),
+                returned=len(parsed.tweets),
+                missing=len(parsed.failures),
+            )
+            result.extend(parsed)
         return result
 
     async def _lookup(self, tweet_ids: Sequence[str]) -> JSON:
@@ -117,10 +129,16 @@ class XApiProvider(TweetProvider):
             )
         except httpx.TransportError as exc:
             # 連線失敗、逾時、Proxy 錯誤等，都會讓整批請求無法進行。
+            logger.warning("無法連線到 X API", error=repr(exc))
             raise ProviderError(
                 f"無法連線到 X API：{type(exc).__name__}: {exc}"
             ) from exc
         if not response.is_success:
+            logger.warning(
+                "X API 回傳錯誤",
+                status=response.status_code,
+                rate_limit_reset=response.headers.get("x-rate-limit-reset"),
+            )
             raise _error_from_response(response)
         try:
             payload: JSON = response.json()

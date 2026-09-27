@@ -11,7 +11,6 @@ API Key 驗證與限流由 API Gateway 的 Usage Plan 處理。
 
 import base64
 import json
-import logging
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -19,6 +18,7 @@ from datetime import timedelta
 from typing import Any, Protocol
 
 from x_media_downloader.errors import InvalidTweetReferenceError
+from x_media_downloader.logger import get_logger, log_context
 from x_media_downloader.serverless import aws
 from x_media_downloader.serverless.archive import ArchiveStore
 from x_media_downloader.serverless.config import ServerlessSettings
@@ -31,7 +31,7 @@ from x_media_downloader.serverless.jobs import (
 )
 from x_media_downloader.tweet_url import parse_tweet_ids
 
-logger = logging.getLogger(__name__)
+logger = get_logger("api")
 """本模組的 logger。"""
 
 JOB_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
@@ -114,6 +114,7 @@ class BadRequestError(Exception):
 
 def handler(event: Mapping[str, Any], context: object) -> Response:
     """Lambda 進入點。"""
+    aws.setup_logging()
     config = aws.settings()
     if not config.worker_function:
         raise RuntimeError("未設定 XMD_WORKER_FUNCTION")
@@ -125,23 +126,29 @@ def handler(event: Mapping[str, Any], context: object) -> Response:
             aws.lambda_client(), config.worker_function
         ),
     )
-    return handle_request(event, dependencies)
+    with log_context(aws_request_id=getattr(context, "aws_request_id", None)):
+        return handle_request(event, dependencies)
 
 
 def handle_request(
     event: Mapping[str, Any], dependencies: ApiDependencies
 ) -> Response:
     """依 HTTP 方法與路徑分派請求。"""
-    route = (event.get("httpMethod"), event.get("resource"))
+    method, resource = event.get("httpMethod"), event.get("resource")
+    logger.debug("收到 API 請求", method=method, resource=resource)
     try:
-        match route:
+        match (method, resource):
             case ("POST", "/api/jobs"):
                 return _create_job(event, dependencies)
             case ("GET", "/api/jobs/{job_id}"):
                 return _get_job(event, dependencies)
             case _:
+                logger.warning(
+                    "找不到 API 路徑", method=method, resource=resource
+                )
                 return _response(404, {"message": "找不到此 API 路徑"})
     except BadRequestError as exc:
+        logger.warning("請求內容不正確", reason=str(exc))
         return _response(400, {"message": str(exc), **exc.details})
 
 
@@ -175,9 +182,15 @@ def _create_job(
     try:
         dependencies.launcher.launch(job.id)
     except Exception:
-        logger.exception("無法啟動下載工作 %s", job.id)
+        logger.exception("無法啟動下載工作", job_id=job.id)
         dependencies.repository.mark_failed(job.id, "無法啟動下載工作")
         return _response(500, {"message": "無法啟動下載工作，請稍後再試"})
+    logger.info(
+        "已建立下載工作",
+        job_id=job.id,
+        tweets=len(tweet_ids),
+        include_quoted=include_quoted,
+    )
     return _response(202, _job_payload(job))
 
 
@@ -190,13 +203,21 @@ def _get_job(
     if JOB_ID_PATTERN.fullmatch(job_id):
         job = dependencies.repository.get(job_id)
     if job is None:
+        logger.info("找不到下載工作", job_id=job_id)
         return _response(404, {"message": "找不到此下載工作"})
+    logger.debug("查詢下載工作", job_id=job.id, status=job.status.value)
 
     now = dependencies.clock()
     stale_after = timedelta(seconds=dependencies.settings.job_stale_seconds)
     payload = _job_payload(job)
     if not job.status.is_finished and now - job.updated_at > stale_after:
         # Worker 超過執行上限仍未回報結果，視為逾時失敗。
+        logger.warning(
+            "下載工作逾時",
+            job_id=job.id,
+            status=job.status.value,
+            updated_at=job.updated_at.isoformat(),
+        )
         payload["status"] = JobStatus.FAILED.value
         payload["error"] = "下載工作逾時"
     elif job.status is JobStatus.SUCCEEDED and job.archive_key:

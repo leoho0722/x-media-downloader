@@ -68,7 +68,7 @@ ignore = [
     "D415",
 ]
 # 正體中文註解使用的全形標點符號。
-allowed-confusables = ["，", "：", "；", "（", "）", "！", "？"]
+allowed-confusables = ["，", "：", "；", "（", "）", "！", "？", "｜"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "pep257"

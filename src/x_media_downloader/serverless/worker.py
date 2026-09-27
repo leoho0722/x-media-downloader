@@ -4,16 +4,17 @@
 """
 
 import asyncio
-import logging
 import tempfile
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+import anyio
 from pydantic import SecretStr
 
 from x_media_downloader.downloader import DownloadStatus
 from x_media_downloader.errors import ConfigurationError, ProviderError
+from x_media_downloader.logger import get_logger, log_context
 from x_media_downloader.models import FetchFailure
 from x_media_downloader.serverless import aws
 from x_media_downloader.serverless.archive import ArchiveStore, build_archive
@@ -22,7 +23,7 @@ from x_media_downloader.serverless.jobs import JobRepository
 from x_media_downloader.service import DownloadReport, run_download
 from x_media_downloader.storage import LocalStorage
 
-logger = logging.getLogger(__name__)
+logger = get_logger("worker")
 """本模組的 logger。"""
 
 NO_MEDIA_ERROR = "沒有成功下載任何媒體"
@@ -34,16 +35,18 @@ UNEXPECTED_ERROR = "發生未預期的錯誤"
 
 def handler(event: Mapping[str, Any], context: object) -> None:
     """Lambda 進入點。"""
-    asyncio.run(
-        process_job(
-            str(event["job_id"]),
-            settings=aws.settings(),
-            repository=aws.job_repository(),
-            archives=aws.archive_store(),
-            bearer_token=aws.bearer_token,
-            work_dir=Path(tempfile.gettempdir()),
+    aws.setup_logging()
+    with log_context(aws_request_id=getattr(context, "aws_request_id", None)):
+        asyncio.run(
+            process_job(
+                str(event["job_id"]),
+                settings=aws.settings(),
+                repository=aws.job_repository(),
+                archives=aws.archive_store(),
+                bearer_token=aws.bearer_token,
+                work_dir=Path(tempfile.gettempdir()),
+            )
         )
-    )
 
 
 async def process_job(
@@ -67,10 +70,36 @@ async def process_job(
         bearer_token: 取得 X API Bearer Token 的函式。
         work_dir: 暫存下載檔案與 zip 的目錄。
     """
+    with log_context(job_id=job_id):
+        await _process_job(
+            job_id,
+            settings=settings,
+            repository=repository,
+            archives=archives,
+            bearer_token=bearer_token,
+            work_dir=work_dir,
+        )
+
+
+async def _process_job(
+    job_id: str,
+    *,
+    settings: ServerlessSettings,
+    repository: JobRepository,
+    archives: ArchiveStore,
+    bearer_token: Callable[[], str],
+    work_dir: Path,
+) -> None:
+    """:func:`process_job` 的本體；log 已綁定 ``job_id``。"""
     job = repository.get(job_id)
     if job is None or not repository.mark_running(job_id):
-        logger.warning("略過不存在或已處理的工作 %s", job_id)
+        logger.warning("略過不存在或已處理的工作")
         return
+    logger.info(
+        "開始處理下載工作",
+        tweets=len(job.tweet_ids),
+        include_quoted=job.include_quoted,
+    )
 
     try:
         download_settings = settings.model_copy(
@@ -87,6 +116,7 @@ async def process_job(
             failures = _failures(report)
             saved = report.count(DownloadStatus.SAVED)
             if saved == 0:
+                logger.warning(NO_MEDIA_ERROR, failures=len(failures))
                 repository.mark_failed(
                     job_id,
                     NO_MEDIA_ERROR,
@@ -96,16 +126,21 @@ async def process_job(
                 return
 
             archive_path = Path(temp) / "media.zip"
-            build_archive(media_dir, archive_path)
+            files = build_archive(media_dir, archive_path)
+            size = (await anyio.Path(archive_path).stat()).st_size
+            logger.info("已打包 zip 檔", files=files, bytes=size)
             key = archives.upload(archive_path, job_id)
+            logger.info("已上傳 zip 檔", key=key)
     except (ConfigurationError, ProviderError) as exc:
+        logger.error("下載工作失敗", error=str(exc))
         repository.mark_failed(job_id, str(exc))
         return
     except Exception:
-        logger.exception("下載工作 %s 發生未預期的錯誤", job_id)
+        logger.exception("下載工作發生未預期的錯誤")
         repository.mark_failed(job_id, UNEXPECTED_ERROR)
         raise
 
+    logger.info("下載工作完成", saved=saved, failures=len(failures))
     repository.mark_succeeded(
         job_id,
         archive_key=key,

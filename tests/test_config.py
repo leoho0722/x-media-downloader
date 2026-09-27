@@ -3,8 +3,10 @@
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from x_media_downloader.config import Settings
+from x_media_downloader.logger import LogFormat, LogLevel
 
 
 @pytest.fixture(autouse=True)
@@ -65,3 +67,31 @@ def test_bearer_token_is_hidden_in_repr(
     monkeypatch.setenv("XMD_X_API_BEARER_TOKEN", "secret")
 
     assert "secret" not in repr(Settings())
+
+
+def test_log_settings_are_case_insensitive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("XMD_LOG_LEVEL", "debug")
+    monkeypatch.setenv("XMD_LOG_FORMAT", "JSON")
+
+    settings = Settings()
+
+    assert settings.log_level is LogLevel.DEBUG
+    assert settings.log_format is LogFormat.JSON
+
+
+def test_log_settings_defaults() -> None:
+    settings = Settings()
+
+    assert settings.log_level is None
+    assert settings.log_format is LogFormat.AUTO
+
+
+def test_invalid_log_level_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("XMD_LOG_LEVEL", "loud")
+
+    with pytest.raises(ValidationError):
+        Settings()

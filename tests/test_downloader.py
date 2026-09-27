@@ -1,5 +1,6 @@
 """媒體下載器的測試。"""
 
+import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from x_media_downloader.downloader import (
     MediaDownloader,
     ResultCallback,
 )
+from x_media_downloader.logger import record_fields
 from x_media_downloader.models import MediaType
 from x_media_downloader.storage import LocalStorage
 
@@ -189,3 +191,34 @@ async def test_concurrency_must_be_positive(
 ) -> None:
     with pytest.raises(ValueError, match="concurrency 必須至少為 1"):
         MediaDownloader(http, LocalStorage(tmp_path), concurrency=0)
+
+
+async def test_download_logs_retries_and_failures(
+    http: httpx.AsyncClient,
+    tmp_path: Path,
+    respx_mock: respx.MockRouter,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    respx_mock.get(PHOTO_URL).respond(status_code=503)
+    caplog.set_level(logging.DEBUG, logger="xmd")
+
+    await _downloader(http, tmp_path, retries=1).download(_task())
+
+    messages = [
+        (r.levelname, r.getMessage(), record_fields(r))
+        for r in caplog.records
+        if r.levelno >= logging.WARNING
+    ]
+    assert messages == [
+        (
+            "WARNING",
+            "下載失敗，稍後重試",
+            {
+                "key": "alice/1_1.jpg",
+                "error": "HTTP 503",
+                "attempt": 1,
+                "wait_seconds": 0,
+            },
+        ),
+        ("ERROR", "下載失敗", {"key": "alice/1_1.jpg", "error": "HTTP 503"}),
+    ]
