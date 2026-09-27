@@ -8,7 +8,7 @@ import pytest
 from x_media_downloader.models import FetchFailure
 from x_media_downloader.serverless import jobs
 from x_media_downloader.serverless.jobs import (
-    JobFile,
+    FileFailure,
     JobRepository,
     JobStatus,
     Selection,
@@ -63,7 +63,7 @@ def test_mark_succeeded_records_results(repository: JobRepository) -> None:
 
     repository.mark_succeeded(
         job.id,
-        saved=3,
+        media_count=3,
         failures=[FetchFailure("2", "找不到")],
         tweets_without_media=["9"],
     )
@@ -71,7 +71,8 @@ def test_mark_succeeded_records_results(repository: JobRepository) -> None:
     done = repository.get(job.id)
     assert done is not None
     assert done.status is JobStatus.SUCCEEDED
-    assert done.saved == 3
+    assert done.media_count == 3
+    assert done.selections == ()
     assert done.failures == (FetchFailure("2", "找不到"),)
     assert done.tweets_without_media == ("9",)
     assert done.error is None
@@ -86,8 +87,7 @@ def test_mark_failed_records_error(repository: JobRepository) -> None:
     assert failed is not None
     assert failed.status is JobStatus.FAILED
     assert failed.error == "認證失敗"
-    assert failed.saved == 0
-    assert failed.files == ()
+    assert failed.media_count == 0
 
 
 @pytest.mark.parametrize(
@@ -103,38 +103,8 @@ def test_is_finished(status: JobStatus, finished: bool) -> None:
     assert status.is_finished is finished
 
 
-FILES = (
-    JobFile(
-        key="alice/100_1.jpg",
-        type="photo",
-        tweet_id="100",
-        size=1024,
-        thumbnail_url="https://pbs.twimg.com/media/A?format=jpg&name=small",
-    ),
-    JobFile(
-        key="alice/100_2.mp4",
-        type="video",
-        tweet_id="100",
-        size=4096,
-        thumbnail_url="https://pbs.twimg.com/thumb/V.jpg",
-        duration_ms=15250,
-    ),
-)
-"""測試用的檔案清單。"""
-
 STALE_AFTER = timedelta(minutes=16)
 """打包逾時的時間。"""
-
-
-def test_mark_succeeded_records_files(repository: JobRepository) -> None:
-    job = repository.create(["100"], include_quoted=False, owner=USER)
-
-    repository.mark_succeeded(job.id, saved=2, files=FILES)
-
-    done = repository.get(job.id)
-    assert done is not None
-    assert done.files == FILES
-    assert done.selections == ()
 
 
 def test_selection_id_ignores_order() -> None:
@@ -192,6 +162,13 @@ def test_create_selection_retries_failed_or_stale(
         job.id, ["b"], stale_after=STALE_AFTER
     )
     repository.mark_selection_running(job.id, stale.id)
+    done, _ = repository.create_selection(
+        job.id, ["c"], stale_after=STALE_AFTER
+    )
+    repository.mark_selection_running(job.id, done.id)
+    repository.finish_selection(
+        job.id, done.id, archive_key="archives/x/c.zip", saved=1
+    )
     clock.advance(STALE_AFTER.total_seconds() + 1)
 
     retried, created = repository.create_selection(
@@ -206,6 +183,13 @@ def test_create_selection_retries_failed_or_stale(
     assert retried.error is None
     assert restarted_created
     assert restarted.status is JobStatus.PENDING
+    # 已打包好的選取即使很久以前完成也直接沿用，不重新下載。
+    reused, reused_created = repository.create_selection(
+        job.id, ["c"], stale_after=STALE_AFTER
+    )
+    assert not reused_created
+    assert reused.status is JobStatus.SUCCEEDED
+    assert reused.archive_key == "archives/x/c.zip"
 
 
 def test_create_selection_limit(
@@ -223,6 +207,14 @@ def test_create_selection_limit(
     assert not created
     with pytest.raises(SelectionLimitError):
         repository.create_selection(job.id, ["c"], stale_after=STALE_AFTER)
+    # 達到上限後，失敗的選取仍可以重新打包。
+    failed = selection_id(["b"])
+    repository.finish_selection(job.id, failed, error="無法打包")
+    retried, created = repository.create_selection(
+        job.id, ["b"], stale_after=STALE_AFTER
+    )
+    assert created
+    assert retried.status is JobStatus.PENDING
 
 
 def test_selection_lifecycle(
@@ -237,7 +229,11 @@ def test_selection_lifecycle(
     assert repository.mark_selection_running(job.id, selection.id)
     assert not repository.mark_selection_running(job.id, selection.id)
     repository.finish_selection(
-        job.id, selection.id, archive_key="archives/x/y.zip"
+        job.id,
+        selection.id,
+        archive_key="archives/x/y.zip",
+        saved=1,
+        failures=[FileFailure("alice/100_2.mp4", "HTTP 403")],
     )
 
     stored = repository.get(job.id)
@@ -246,4 +242,33 @@ def test_selection_lifecycle(
     assert done is not None
     assert done.status is JobStatus.SUCCEEDED
     assert done.archive_key == "archives/x/y.zip"
+    assert done.saved == 1
+    assert done.failures == (FileFailure("alice/100_2.mp4", "HTTP 403"),)
+    assert done.error is None
     assert done.updated_at == NOW + timedelta(seconds=5)
+
+
+def test_finish_selection_without_archive_is_failure(
+    repository: JobRepository,
+) -> None:
+    job = repository.create(["100"], include_quoted=False, owner=USER)
+    selection, _ = repository.create_selection(
+        job.id, ["a"], stale_after=STALE_AFTER
+    )
+
+    repository.finish_selection(
+        job.id,
+        selection.id,
+        failures=[FileFailure("a", "HTTP 404")],
+        error="選擇的檔案都無法下載",
+    )
+
+    stored = repository.get(job.id)
+    assert stored is not None
+    failed = stored.selection(selection.id)
+    assert failed is not None
+    assert failed.status is JobStatus.FAILED
+    assert failed.archive_key is None
+    assert failed.saved == 0
+    assert failed.failures == (FileFailure("a", "HTTP 404"),)
+    assert failed.error == "選擇的檔案都無法下載"

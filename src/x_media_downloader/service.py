@@ -21,7 +21,7 @@ from x_media_downloader.downloader import (
 from x_media_downloader.errors import MediaResolutionError
 from x_media_downloader.logger import get_logger
 from x_media_downloader.models import FetchFailure, Tweet
-from x_media_downloader.naming import media_key
+from x_media_downloader.naming import media_key, safe_author
 from x_media_downloader.providers.base import TweetProvider
 from x_media_downloader.providers.factory import create_provider
 from x_media_downloader.quality import resolve_media, thumbnail_url
@@ -42,7 +42,7 @@ class DownloadPlan:
     """待下載的檔案。"""
 
     failures: list[FetchFailure] = field(default_factory=list)
-    """無法推導出下載網址的媒體。"""
+    """無法取得的推文，以及無法推導出下載網址的媒體。"""
 
     tweets_without_media: list[str] = field(default_factory=list)
     """沒有任何可下載媒體的推文 ID。"""
@@ -97,9 +97,8 @@ def plan_downloads(
                         FetchFailure(source.id, f"第 {index} 個媒體：{exc}")
                     )
                     continue
-                key = media_key(
-                    source.author, source.id, index, target.extension
-                )
+                author = safe_author(source.author)
+                key = media_key(author, source.id, index, target.extension)
                 # 同一個媒體可能同時來自原推文與引用它的推文。
                 if key in seen:
                     continue
@@ -107,6 +106,7 @@ def plan_downloads(
                 plan.tasks.append(
                     DownloadTask(
                         tweet_id=source.id,
+                        author=author,
                         media_type=media.type,
                         url=target.url,
                         key=key,
@@ -117,16 +117,18 @@ def plan_downloads(
     return plan
 
 
-async def download_tweets(
+async def fetch_plan(
     tweet_ids: Sequence[str],
     *,
     provider: TweetProvider,
-    downloader: MediaDownloader,
     include_quoted: bool = False,
-) -> DownloadReport:
-    """取得推文並下載其所有媒體。"""
+) -> DownloadPlan:
+    """取得推文並推導出下載清單，但不下載媒體。
+
+    取得失敗的推文會併入 :attr:`DownloadPlan.failures`。
+    """
     logger.info(
-        "開始下載推文媒體",
+        "開始取得推文媒體",
         tweets=len(tweet_ids),
         include_quoted=include_quoted,
     )
@@ -144,11 +146,25 @@ async def download_tweets(
         )
     for tweet_id in plan.tweets_without_media:
         logger.info("推文沒有媒體", tweet_id=tweet_id)
+    plan.failures[:0] = fetched.failures
+    return plan
 
+
+async def download_tweets(
+    tweet_ids: Sequence[str],
+    *,
+    provider: TweetProvider,
+    downloader: MediaDownloader,
+    include_quoted: bool = False,
+) -> DownloadReport:
+    """取得推文並下載其所有媒體。"""
+    plan = await fetch_plan(
+        tweet_ids, provider=provider, include_quoted=include_quoted
+    )
     results = await downloader.download_all(plan.tasks)
     report = DownloadReport(
         results=results,
-        failures=[*fetched.failures, *plan.failures],
+        failures=plan.failures,
         tweets_without_media=plan.tweets_without_media,
     )
     logger.info(
@@ -177,11 +193,7 @@ async def run_download(
         ProviderError: Provider 發生影響整批請求的錯誤。
     """
     async with (
-        httpx.AsyncClient(
-            timeout=settings.timeout,
-            follow_redirects=True,
-            headers={"User-Agent": USER_AGENT},
-        ) as http,
+        _http_client(settings) as http,
         create_provider(settings, http) as provider,
     ):
         downloader = MediaDownloader(
@@ -198,3 +210,59 @@ async def run_download(
             downloader=downloader,
             include_quoted=include_quoted,
         )
+
+
+async def run_plan(
+    settings: Settings,
+    tweet_ids: Sequence[str],
+    *,
+    include_quoted: bool = False,
+) -> DownloadPlan:
+    """組裝 HTTP 客戶端與 Provider，取得推文並推導出下載清單。
+
+    只列出媒體與最高畫質的網址，不下載；Web 版先讓使用者挑選，再以
+    :func:`run_tasks` 下載。
+
+    Raises:
+        ConfigurationError: 設定不完整。
+        ProviderError: Provider 發生影響整批請求的錯誤。
+    """
+    async with (
+        _http_client(settings) as http,
+        create_provider(settings, http) as provider,
+    ):
+        return await fetch_plan(
+            tweet_ids, provider=provider, include_quoted=include_quoted
+        )
+
+
+async def run_tasks(
+    settings: Settings,
+    tasks: Sequence[DownloadTask],
+    *,
+    storage: Storage,
+) -> list[DownloadResult]:
+    """組裝 HTTP 客戶端與下載器，下載指定的任務（不需要 X API）。"""
+    async with _http_client(settings) as http:
+        downloader = MediaDownloader(
+            http,
+            storage,
+            concurrency=settings.concurrency,
+            retries=settings.retries,
+        )
+        results = await downloader.download_all(tasks)
+    logger.info(
+        "下載完成",
+        saved=sum(1 for r in results if r.status is DownloadStatus.SAVED),
+        failed=sum(1 for r in results if r.status is DownloadStatus.FAILED),
+    )
+    return results
+
+
+def _http_client(settings: Settings) -> httpx.AsyncClient:
+    """建立下載共用的 HTTP 客戶端。"""
+    return httpx.AsyncClient(
+        timeout=settings.timeout,
+        follow_redirects=True,
+        headers={"User-Agent": USER_AGENT},
+    )

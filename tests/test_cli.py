@@ -233,7 +233,7 @@ def test_progress_logs_are_shown_by_default(
     result = runner.invoke(app, ["download", "100"])
 
     assert (
-        "資訊 service｜開始下載推文媒體（tweets=1，include_quoted=False）"
+        "資訊 service｜開始取得推文媒體（tweets=1，include_quoted=False）"
         in result.output
     )
     assert "資訊 service｜推文沒有媒體（tweet_id=100）" in result.output

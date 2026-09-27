@@ -29,7 +29,11 @@ VIDEO_URL = "https://video.twimg.com/v/1280x720/b.mp4"
 def _task(url: str = PHOTO_URL, key: str = "alice/1_1.jpg") -> DownloadTask:
     """建立測試用的下載任務。"""
     return DownloadTask(
-        tweet_id="1", media_type=MediaType.PHOTO, url=url, key=key
+        tweet_id="1",
+        author="alice",
+        media_type=MediaType.PHOTO,
+        url=url,
+        key=key,
     )
 
 

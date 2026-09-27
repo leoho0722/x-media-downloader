@@ -9,7 +9,9 @@ import boto3
 import pytest
 from botocore.stub import Stubber
 
+from x_media_downloader.downloader import DownloadTask
 from x_media_downloader.logger import record_fields
+from x_media_downloader.models import MediaType
 from x_media_downloader.serverless import api, aws, jobs
 from x_media_downloader.serverless.api import (
     ApiDependencies,
@@ -18,10 +20,11 @@ from x_media_downloader.serverless.api import (
     handler,
 )
 from x_media_downloader.serverless.jobs import (
-    JobFile,
+    FileFailure,
     JobRepository,
     JobStatus,
 )
+from x_media_downloader.serverless.manifest import Manifest
 
 from .conftest import (
     ARCHIVE_BUCKET,
@@ -265,22 +268,56 @@ def test_get_pending_job(dependencies: ApiDependencies) -> None:
     assert "download_url" not in body
 
 
-def test_get_succeeded_job_has_no_zip_until_requested(
+def test_get_succeeded_job_includes_manifest_but_no_zip(
     dependencies: ApiDependencies,
 ) -> None:
-    job = dependencies.repository.create(
-        ["1"], include_quoted=False, owner=USER
-    )
-    dependencies.repository.mark_succeeded(job.id, saved=2)
+    job_id = _succeeded_job(dependencies)
 
-    response = handle_request(_get(job.id), dependencies)
+    response = handle_request(_get(job_id), dependencies)
 
     body = _body(response)
     assert body["status"] == "succeeded"
-    assert body["saved"] == 2
-    # zip 要等使用者按下下載才打包（見 selections API）。
+    assert body["media_count"] == 3
+    # 媒體清單照 S3 上的 key-value 格式回傳，依推文順序。
+    assert body["media"] == MANIFEST.to_payload()
+    assert list(body["media"]) == ["alice_100", "bob_200"]
+    assert body["media"]["alice_100"][1] == {
+        "file": "alice/100_2.mp4",
+        "type": "video",
+        "url": "https://video.twimg.com/v/1280x720/hi.mp4",
+        "thumbnail_url": "https://pbs.twimg.com/thumb/V.jpg",
+        "duration_ms": 15250,
+    }
+    # 還沒下載也還沒打包 zip（見 selections API）。
     assert "download_url" not in body
     assert body["expires_at"] == "2026-09-28T12:00:00+00:00"
+
+
+def test_get_succeeded_job_without_manifest_returns_410(
+    dependencies: ApiDependencies, s3_client: Any
+) -> None:
+    job_id = _succeeded_job(dependencies)
+    s3_client.delete_object(
+        Bucket=ARCHIVE_BUCKET, Key=f"manifests/{job_id}.json"
+    )
+
+    response = handle_request(_get(job_id), dependencies)
+
+    assert response["statusCode"] == 410
+    assert _body(response)["message"] == "媒體清單已過期，請重新建立下載工作"
+
+
+def test_get_expired_job_returns_404(
+    dependencies: ApiDependencies, clock: FakeClock
+) -> None:
+    job_id = _succeeded_job(dependencies)
+    # DynamoDB TTL 還沒刪除紀錄，但已經過了保留期限。
+    clock.advance(24 * 60 * 60)
+
+    response = handle_request(_get(job_id), dependencies)
+
+    assert response["statusCode"] == 404
+    assert _body(response)["message"] == "找不到此下載工作"
 
 
 def test_get_stale_job_is_reported_as_timed_out(
@@ -476,25 +513,37 @@ def test_admin_errors_become_responses(dependencies: ApiDependencies) -> None:
     assert _body(response)["message"] == "找不到這個使用者"
 
 
-FILES = (
-    JobFile(
-        key="alice/100_1.jpg",
-        type="photo",
-        tweet_id="100",
-        size=5,
-        thumbnail_url="https://pbs.twimg.com/media/A?format=jpg&name=small",
-    ),
-    JobFile(
-        key="alice/100_2.mp4",
-        type="video",
-        tweet_id="100",
-        size=5,
-        thumbnail_url="https://pbs.twimg.com/thumb/V.jpg",
-        duration_ms=15250,
-    ),
-    JobFile(key="bob/200_1.png", type="photo", tweet_id="200", size=5),
+MANIFEST = Manifest.from_tasks(
+    [
+        DownloadTask(
+            tweet_id="100",
+            author="alice",
+            media_type=MediaType.PHOTO,
+            url="https://pbs.twimg.com/media/A?format=jpg&name=orig",
+            key="alice/100_1.jpg",
+            thumbnail_url=(
+                "https://pbs.twimg.com/media/A?format=jpg&name=small"
+            ),
+        ),
+        DownloadTask(
+            tweet_id="100",
+            author="alice",
+            media_type=MediaType.VIDEO,
+            url="https://video.twimg.com/v/1280x720/hi.mp4",
+            key="alice/100_2.mp4",
+            thumbnail_url="https://pbs.twimg.com/thumb/V.jpg",
+            duration_ms=15250,
+        ),
+        DownloadTask(
+            tweet_id="200",
+            author="bob",
+            media_type=MediaType.PHOTO,
+            url="https://pbs.twimg.com/media/B?format=png&name=orig",
+            key="bob/200_1.png",
+        ),
+    ]
 )
-"""成功工作的檔案清單。"""
+"""成功工作的媒體清單（兩則推文、三個媒體）。"""
 
 SELECTIONS_RESOURCE = "/api/jobs/{job_id}/selections"
 """建立選取的 API 路徑。"""
@@ -504,11 +553,12 @@ SELECTION_RESOURCE = "/api/jobs/{job_id}/selections/{selection_id}"
 
 
 def _succeeded_job(dependencies: ApiDependencies) -> str:
-    """建立一個成功、有三個檔案的工作，回傳工作 ID。"""
+    """建立一個成功、媒體清單有三個檔案的工作，回傳工作 ID。"""
     job = dependencies.repository.create(
         ["100", "200"], include_quoted=False, owner=USER
     )
-    dependencies.repository.mark_succeeded(job.id, saved=3, files=FILES)
+    dependencies.archives.put_manifest(job.id, MANIFEST)
+    dependencies.repository.mark_succeeded(job.id, media_count=len(MANIFEST))
     return job.id
 
 
@@ -535,22 +585,6 @@ def _get_selection(
         "pathParameters": {"job_id": job_id, "selection_id": selection_id},
         "requestContext": _request_context(user),
     }
-
-
-def test_job_payload_includes_files(dependencies: ApiDependencies) -> None:
-    job_id = _succeeded_job(dependencies)
-
-    body = _body(handle_request(_get(job_id), dependencies))
-
-    assert body["files"][1] == {
-        "key": "alice/100_2.mp4",
-        "type": "video",
-        "tweet_id": "100",
-        "size": 5,
-        "thumbnail_url": "https://pbs.twimg.com/thumb/V.jpg",
-        "duration_ms": 15250,
-    }
-    assert [f["key"] for f in body["files"]] == [f.key for f in FILES]
 
 
 def test_create_selection_launches_worker(
@@ -717,11 +751,14 @@ def test_get_selection(
         job_id,
         selection_id,
         archive_key=f"archives/{job_id}/{selection_id}.zip",
+        saved=1,
     )
     done = _body(
         handle_request(_get_selection(job_id, selection_id), dependencies)
     )
     assert done["status"] == "succeeded"
+    assert done["saved"] == 1
+    assert done["failures"] == []
     assert (
         f"{ARCHIVE_BUCKET}.s3.{REGION}.amazonaws.com" in done["download_url"]
     )
@@ -734,12 +771,12 @@ def test_download_all_files_uses_job_filename(
     dependencies: ApiDependencies, launcher: FakeLauncher
 ) -> None:
     job_id = _succeeded_job(dependencies)
-    keys = [file.key for file in FILES]
+    keys = MANIFEST.files
     created = _body(
         handle_request(_select(job_id, {"keys": keys}), dependencies)
     )
     selection_id = created["selection_id"]
-    assert created["files"] == len(FILES)
+    assert created["files"] == len(MANIFEST)
     assert launcher.selections == [(job_id, selection_id)]
 
     dependencies.repository.mark_selection_running(job_id, selection_id)
@@ -747,13 +784,65 @@ def test_download_all_files_uses_job_filename(
         job_id,
         selection_id,
         archive_key=f"archives/{job_id}/{selection_id}.zip",
+        saved=2,
+        failures=[FileFailure("alice/100_2.mp4", "HTTP 403")],
     )
     done = _body(
         handle_request(_get_selection(job_id, selection_id), dependencies)
     )
-    # 全部下載的 zip 不註明檔案數。
+    # 全部下載的 zip 不註明檔案數；下載失敗的檔案列在 failures。
     assert "x-media-20260927-120000.zip" in done["download_url"]
     assert "selected" not in done["download_url"]
+    assert done["files"] == 3
+    assert done["saved"] == 2
+    assert done["failures"] == [
+        {"file": "alice/100_2.mp4", "reason": "HTTP 403"}
+    ]
+
+
+def test_get_failed_selection_reports_error_and_failures(
+    dependencies: ApiDependencies,
+) -> None:
+    job_id = _succeeded_job(dependencies)
+    created = _body(
+        handle_request(
+            _select(job_id, {"keys": ["bob/200_1.png"]}), dependencies
+        )
+    )
+    selection_id = created["selection_id"]
+    dependencies.repository.finish_selection(
+        job_id,
+        selection_id,
+        failures=[FileFailure("bob/200_1.png", "HTTP 404")],
+        error="選擇的檔案都無法下載",
+    )
+
+    done = _body(
+        handle_request(_get_selection(job_id, selection_id), dependencies)
+    )
+
+    assert done["status"] == "failed"
+    assert done["error"] == "選擇的檔案都無法下載"
+    assert done["failures"] == [
+        {"file": "bob/200_1.png", "reason": "HTTP 404"}
+    ]
+    assert "download_url" not in done
+
+
+def test_create_selection_without_manifest_returns_410(
+    dependencies: ApiDependencies, launcher: FakeLauncher, s3_client: Any
+) -> None:
+    job_id = _succeeded_job(dependencies)
+    s3_client.delete_object(
+        Bucket=ARCHIVE_BUCKET, Key=f"manifests/{job_id}.json"
+    )
+
+    response = handle_request(
+        _select(job_id, {"keys": ["alice/100_1.jpg"]}), dependencies
+    )
+
+    assert response["statusCode"] == 410
+    assert launcher.selections == []
 
 
 def test_get_stale_selection_is_reported_as_timed_out(

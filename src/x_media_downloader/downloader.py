@@ -38,6 +38,9 @@ class DownloadTask:
     tweet_id: str
     """媒體所屬的推文 ID。"""
 
+    author: str
+    """推文作者的 screen name（已轉成可作為資料夾名稱的形式）。"""
+
     media_type: MediaType
     """媒體種類。"""
 

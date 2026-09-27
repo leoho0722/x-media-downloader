@@ -21,10 +21,10 @@ class JobStatus(StrEnum):
     """Worker 處理中。"""
 
     SUCCEEDED = "succeeded"
-    """已完成，檔案可供打包下載。"""
+    """已完成：工作為媒體清單已存好；打包為 zip 可供下載。"""
 
     FAILED = "failed"
-    """失敗，沒有可下載的檔案。"""
+    """失敗：工作為找不到任何媒體；打包為沒有下載到任何檔案。"""
 
     @property
     def is_finished(self) -> bool:
@@ -38,44 +38,25 @@ MAX_SELECTIONS_PER_JOB = 20
 
 
 @dataclass(frozen=True, slots=True)
-class JobFile:
-    """工作中成功下載的一個檔案（網頁 Gallery 顯示用）。"""
+class FileFailure:
+    """打包時下載失敗的一個檔案。"""
 
-    key: str
-    """儲存鍵，也是 zip 內的路徑，例如 ``alice/100_1.jpg``。"""
+    file: str
+    """zip 內的路徑，例如 ``alice/100_1.jpg``。"""
 
-    type: str
-    """媒體種類：``photo``、``video`` 或 ``animated_gif``。"""
+    reason: str
+    """失敗原因。"""
 
-    tweet_id: str
-    """媒體所屬的推文 ID。"""
-
-    size: int
-    """檔案大小（位元組）。"""
-
-    thumbnail_url: str | None = None
-    """縮圖網址（X CDN）；沒有時網頁顯示預設圖示。"""
-
-    duration_ms: int | None = None
-    """影片長度（毫秒）。"""
-
-    def to_payload(self) -> dict[str, Any]:
+    def to_payload(self) -> dict[str, str]:
         """轉換成 API 回應與 DynamoDB item 使用的內容。"""
-        return {
-            "key": self.key,
-            "type": self.type,
-            "tweet_id": self.tweet_id,
-            "size": self.size,
-            "thumbnail_url": self.thumbnail_url,
-            "duration_ms": self.duration_ms,
-        }
+        return {"file": self.file, "reason": self.reason}
 
 
 @dataclass(frozen=True, slots=True)
 class Selection:
-    """使用者在 Gallery 按下下載時，由 Worker 打包成 zip 的一組檔案。
+    """使用者在 Gallery 按下下載時，由 Worker 下載並打包成 zip 的一組檔案。
 
-    「全部下載」是包含工作中所有檔案的選取。
+    「全部下載」是包含媒體清單中所有檔案的選取。
     """
 
     id: str
@@ -85,7 +66,7 @@ class Selection:
     """打包狀態。"""
 
     keys: tuple[str, ...]
-    """選取的檔案（依工作中的順序）。"""
+    """選取的檔案（zip 內的路徑，依媒體清單的順序）。"""
 
     created_at: datetime
     """建立時間（UTC）。"""
@@ -95,6 +76,12 @@ class Selection:
 
     archive_key: str | None = None
     """打包好的 zip 在 S3 的物件鍵；只有成功時才有值。"""
+
+    saved: int = 0
+    """成功下載並放進 zip 的檔案數。"""
+
+    failures: tuple[FileFailure, ...] = ()
+    """下載失敗、沒有放進 zip 的檔案。"""
 
     error: str | None = None
     """打包失敗的原因。"""
@@ -134,20 +121,17 @@ class Job:
     owner: str
     """建立工作的使用者（Cognito 的 ``sub``）；只有本人可以查詢。"""
 
-    saved: int = 0
-    """成功下載的檔案數。"""
+    media_count: int = 0
+    """媒體清單中的媒體數量。"""
 
     failures: tuple[FetchFailure, ...] = ()
-    """失敗的推文或檔案。"""
+    """無法取得的推文，或沒有可下載版本的媒體。"""
 
     tweets_without_media: tuple[str, ...] = ()
     """沒有任何可下載媒體的推文 ID。"""
 
     error: str | None = None
     """整個工作失敗的原因；成功時為 ``None``。"""
-
-    files: tuple[JobFile, ...] = ()
-    """成功下載的檔案；只有成功的工作才有值。"""
 
     selections: tuple[Selection, ...] = ()
     """使用者按下下載後打包的檔案組。"""
@@ -247,19 +231,17 @@ class JobRepository:
         self,
         job_id: str,
         *,
-        saved: int,
+        media_count: int,
         failures: Iterable[FetchFailure] = (),
         tweets_without_media: Iterable[str] = (),
-        files: Iterable[JobFile] = (),
     ) -> None:
-        """把工作標記為成功，並記錄下載結果與檔案清單。"""
+        """把工作標記為成功（媒體清單已存好），並記錄媒體數量與問題。"""
         self._finish(
             job_id,
             JobStatus.SUCCEEDED,
-            saved=saved,
+            media_count=media_count,
             failures=failures,
             tweets_without_media=tweets_without_media,
-            files=files,
         )
 
     def mark_failed(
@@ -284,43 +266,41 @@ class JobRepository:
         job_id: str,
         status: JobStatus,
         *,
-        saved: int = 0,
+        media_count: int = 0,
         error: str | None = None,
         failures: Iterable[FetchFailure],
         tweets_without_media: Iterable[str],
-        files: Iterable[JobFile] = (),
     ) -> None:
         """寫入工作的最終狀態。"""
         self._table.update_item(
             Key={"job_id": job_id},
             UpdateExpression=(
                 "SET #status = :status, updated_at = :now, "
-                "saved = :saved, failures = :failures, "
+                "media_count = :media_count, failures = :failures, "
                 "tweets_without_media = :tweets_without_media, "
-                "#error = :error, files = :files"
+                "#error = :error"
             ),
             ExpressionAttributeNames={"#status": "status", "#error": "error"},
             ExpressionAttributeValues={
                 ":status": status.value,
                 ":now": self._clock().isoformat(),
-                ":saved": saved,
+                ":media_count": media_count,
                 ":failures": [
                     {"tweet_id": f.tweet_id, "reason": f.reason}
                     for f in failures
                 ],
                 ":tweets_without_media": list(tweets_without_media),
                 ":error": error,
-                ":files": [f.to_payload() for f in files],
             },
         )
 
     def create_selection(
         self, job_id: str, keys: Sequence[str], *, stale_after: timedelta
     ) -> tuple[Selection, bool]:
-        """建立一組選取，等待 Worker 打包。
+        """建立一組選取，等待 Worker 下載並打包。
 
         同一組檔案已經在打包或打包好時直接沿用；先前失敗或逾時的會重新
-        建立。
+        建立（不另外占用打包次數）。
 
         Args:
             job_id: 工作 ID。
@@ -346,11 +326,13 @@ class JobRepository:
             self._table.update_item(
                 Key={"job_id": job_id},
                 UpdateExpression="SET selections.#id = :selection",
+                # 已打包好的選取一律沿用；只有失敗或逾時未完成的才重建。
                 ConditionExpression=(
-                    "size(selections) < :max AND ("
-                    "attribute_not_exists(selections.#id) "
+                    "(attribute_not_exists(selections.#id) "
+                    "AND size(selections) < :max) "
                     "OR selections.#id.#status = :failed "
-                    "OR selections.#id.updated_at < :stale_before)"
+                    "OR (selections.#id.#status IN (:pending, :running) "
+                    "AND selections.#id.updated_at < :stale_before)"
                 ),
                 ExpressionAttributeNames={
                     "#id": selection.id,
@@ -360,6 +342,8 @@ class JobRepository:
                     ":selection": _selection_item(selection),
                     ":max": MAX_SELECTIONS_PER_JOB,
                     ":failed": JobStatus.FAILED.value,
+                    ":pending": JobStatus.PENDING.value,
+                    ":running": JobStatus.RUNNING.value,
                     ":stale_before": (now - stale_after).isoformat(),
                 },
             )
@@ -402,9 +386,20 @@ class JobRepository:
         selection_id: str,
         *,
         archive_key: str | None = None,
+        saved: int = 0,
+        failures: Iterable[FileFailure] = (),
         error: str | None = None,
     ) -> None:
-        """寫入選取的打包結果：有 ``archive_key`` 為成功，否則為失敗。"""
+        """寫入選取的打包結果：有 ``archive_key`` 為成功，否則為失敗。
+
+        Args:
+            job_id: 工作 ID。
+            selection_id: 選取 ID。
+            archive_key: 打包好的 zip 在 S3 的物件鍵。
+            saved: 放進 zip 的檔案數。
+            failures: 下載失敗的檔案。
+            error: 打包失敗的原因。
+        """
         status = JobStatus.SUCCEEDED if archive_key else JobStatus.FAILED
         self._table.update_item(
             Key={"job_id": job_id},
@@ -412,6 +407,8 @@ class JobRepository:
                 "SET selections.#id.#status = :status, "
                 "selections.#id.updated_at = :now, "
                 "selections.#id.archive_key = :archive_key, "
+                "selections.#id.saved = :saved, "
+                "selections.#id.failures = :failures, "
                 "selections.#id.#error = :error"
             ),
             ExpressionAttributeNames={
@@ -423,6 +420,8 @@ class JobRepository:
                 ":status": status.value,
                 ":now": self._clock().isoformat(),
                 ":archive_key": archive_key,
+                ":saved": saved,
+                ":failures": [f.to_payload() for f in failures],
                 ":error": error,
             },
         )
@@ -440,6 +439,8 @@ def _selection_item(selection: Selection) -> dict[str, Any]:
         "created_at": selection.created_at.isoformat(),
         "updated_at": selection.updated_at.isoformat(),
         "archive_key": selection.archive_key,
+        "saved": selection.saved,
+        "failures": [f.to_payload() for f in selection.failures],
         "error": selection.error,
     }
 
@@ -455,20 +456,12 @@ def _selection_from_item(
         created_at=datetime.fromisoformat(item["created_at"]),
         updated_at=datetime.fromisoformat(item["updated_at"]),
         archive_key=item.get("archive_key"),
+        saved=int(item.get("saved", 0)),
+        failures=tuple(
+            FileFailure(file=f["file"], reason=f["reason"])
+            for f in item.get("failures", [])
+        ),
         error=item.get("error"),
-    )
-
-
-def _file_from_item(item: Mapping[str, Any]) -> JobFile:
-    """把 DynamoDB 的 map 轉換成檔案；數字欄位會以 ``Decimal`` 傳回。"""
-    duration = item.get("duration_ms")
-    return JobFile(
-        key=item["key"],
-        type=item["type"],
-        tweet_id=item["tweet_id"],
-        size=int(item.get("size", 0)),
-        thumbnail_url=item.get("thumbnail_url"),
-        duration_ms=int(duration) if duration is not None else None,
     )
 
 
@@ -483,13 +476,12 @@ def _to_item(job: Job) -> dict[str, Any]:
         "updated_at": job.updated_at.isoformat(),
         "expires_at": int(job.expires_at.timestamp()),
         "owner": job.owner,
-        "saved": job.saved,
+        "media_count": job.media_count,
         "failures": [
             {"tweet_id": f.tweet_id, "reason": f.reason} for f in job.failures
         ],
         "tweets_without_media": list(job.tweets_without_media),
         "error": job.error,
-        "files": [f.to_payload() for f in job.files],
         # 建立空的 map，之後才能以 selections.<id> 更新單一選取。
         "selections": {s.id: _selection_item(s) for s in job.selections},
     }
@@ -506,14 +498,13 @@ def _from_item(item: Mapping[str, Any]) -> Job:
         updated_at=datetime.fromisoformat(item["updated_at"]),
         expires_at=datetime.fromtimestamp(int(item["expires_at"]), tz=UTC),
         owner=item.get("owner", ""),
-        saved=int(item.get("saved", 0)),
+        media_count=int(item.get("media_count", 0)),
         failures=tuple(
             FetchFailure(tweet_id=f["tweet_id"], reason=f["reason"])
             for f in item.get("failures", [])
         ),
         tweets_without_media=tuple(item.get("tweets_without_media", [])),
         error=item.get("error"),
-        files=tuple(_file_from_item(f) for f in item.get("files", [])),
         selections=tuple(
             _selection_from_item(key, value)
             for key, value in sorted(item.get("selections", {}).items())

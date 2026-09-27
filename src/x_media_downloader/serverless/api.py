@@ -4,9 +4,11 @@
 
 - ``POST /api/jobs``：建立下載工作，body 為
   ``{"urls": ["https://x.com/..."], "include_quoted": false}``。
-- ``GET /api/jobs/{job_id}``：查詢工作狀態；完成後附上檔案清單。
-- ``POST /api/jobs/{job_id}/selections``：把要下載的檔案打包成 zip（「全部
-  下載」時為所有檔案），body 為 ``{"keys": ["alice/100_1.jpg"]}``。
+- ``GET /api/jobs/{job_id}``：查詢工作狀態；完成後附上媒體清單（這時還沒
+  下載任何媒體）。
+- ``POST /api/jobs/{job_id}/selections``：依媒體清單下載要的檔案並打包成
+  zip（「全部下載」時為所有檔案），body 為
+  ``{"keys": ["alice/100_1.jpg"]}``。
 - ``GET /api/jobs/{job_id}/selections/{selection_id}``：查詢打包狀態；
   完成後附上 zip 下載連結。
 - ``GET /api/quota``：查詢今天剩餘的下載工作數量。
@@ -54,6 +56,7 @@ from x_media_downloader.serverless.jobs import (
     SelectionLimitError,
     utc_now,
 )
+from x_media_downloader.serverless.manifest import Manifest
 from x_media_downloader.serverless.usage import (
     QuotaExceededError,
     UsageRepository,
@@ -68,6 +71,9 @@ JOB_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
 
 SELECTION_ID_PATTERN = re.compile(r"[0-9a-f]{16}")
 """選取 ID 的格式（見 :func:`jobs.selection_id`）。"""
+
+MANIFEST_EXPIRED_MESSAGE = "媒體清單已過期，請重新建立下載工作"
+"""找不到媒體清單（已被 lifecycle 規則刪除）時的訊息。"""
 
 
 class WorkerLauncher(Protocol):
@@ -127,7 +133,7 @@ class ApiDependencies:
     """管理後台需要的元件。"""
 
     archives: ArchiveStore
-    """檔案的儲存空間，用來簽發 zip 下載連結。"""
+    """媒體清單與 zip 檔的儲存空間，也用來簽發 zip 下載連結。"""
 
     launcher: WorkerLauncher
     """啟動 Worker 的元件。"""
@@ -264,7 +270,7 @@ def _create_job(
 def _get_job(
     event: Mapping[str, Any], dependencies: ApiDependencies, user: str
 ) -> Response:
-    """回應工作狀態；逾時的工作視為失敗。"""
+    """回應工作狀態；成功的工作附上媒體清單，逾時的工作視為失敗。"""
     job = _owned_job(event, dependencies, user)
     logger.debug("查詢下載工作", job_id=job.id, status=job.status.value)
 
@@ -281,21 +287,28 @@ def _get_job(
         )
         payload["status"] = JobStatus.FAILED.value
         payload["error"] = "下載工作逾時"
+    elif job.status is JobStatus.SUCCEEDED:
+        payload["media"] = _manifest(job, dependencies).to_payload()
     return json_response(200, payload)
 
 
 def _owned_job(
     event: Mapping[str, Any], dependencies: ApiDependencies, user: str
 ) -> Job:
-    """回傳路徑中的工作；不存在或不是自己的工作時回應 404。
+    """回傳路徑中的工作；不存在、已過期或不是自己的工作時回應 404。
 
-    別人的工作一律當作不存在，不透露它是否存在。
+    別人的工作一律當作不存在，不透露它是否存在。DynamoDB 的 TTL 可能晚一點
+    才刪除紀錄，因此過期的工作也視為不存在。
     """
     job_id = path_parameter(event, "job_id")
     job = None
     if JOB_ID_PATTERN.fullmatch(job_id):
         job = dependencies.repository.get(job_id)
-    if job is None or job.owner != user:
+    if (
+        job is None
+        or job.owner != user
+        or dependencies.clock() >= job.expires_at
+    ):
         logger.info("找不到下載工作", job_id=job_id)
         raise ApiError(404, "找不到此下載工作")
     return job
@@ -304,10 +317,10 @@ def _owned_job(
 def _create_selection(
     event: Mapping[str, Any], dependencies: ApiDependencies, user: str
 ) -> Response:
-    """把要下載的檔案交給 Worker 打包成 zip，回應 HTTP 202。
+    """把要下載的檔案交給 Worker 下載並打包成 zip，回應 HTTP 202。
 
-    「全部下載」與「下載選取的檔案」都走這裡；同一組檔案已經在打包或打包
-    好時直接沿用，不會重複打包。
+    「全部下載」與「下載選取的檔案」都走這裡；檔案必須在媒體清單中。同一組
+    檔案已經在打包或打包好時直接沿用，不會重複下載。
     """
     job = _owned_job(event, dependencies, user)
     if job.status is not JobStatus.SUCCEEDED:
@@ -319,13 +332,13 @@ def _create_selection(
         or not all(isinstance(key, str) for key in keys)
     ):
         raise BadRequestError("請選取至少一個檔案（keys）")
-    known = [file.key for file in job.files]
+    known = _manifest(job, dependencies).files
     unknown = [key for key in dict.fromkeys(keys) if key not in known]
     if unknown:
         raise BadRequestError(
             f"找不到這些檔案：{'、'.join(unknown)}", invalid=unknown
         )
-    # 依工作中的順序排列，同一組檔案得到相同的選取 ID。
+    # 依媒體清單的順序排列，同一組檔案得到相同的選取 ID。
     selected = set(keys)
     ordered = [key for key in known if key in selected]
 
@@ -380,6 +393,8 @@ def _selection_payload(
         "selection_id": selection.id,
         "status": selection.status.value,
         "files": len(selection.keys),
+        "saved": selection.saved,
+        "failures": [failure.to_payload() for failure in selection.failures],
         "created_at": selection.created_at.isoformat(),
         "updated_at": selection.updated_at.isoformat(),
         "error": selection.error,
@@ -409,9 +424,18 @@ def _selection_payload(
 def _archive_filename(job: Job, selection: Selection) -> str:
     """回傳 zip 的下載檔名；只選取部分檔案時註明檔案數。"""
     name = f"x-media-{job.created_at:%Y%m%d-%H%M%S}"
-    if len(selection.keys) < len(job.files):
+    if len(selection.keys) < job.media_count:
         name += f"-selected-{len(selection.keys)}"
     return f"{name}.zip"
+
+
+def _manifest(job: Job, dependencies: ApiDependencies) -> Manifest:
+    """讀取工作的媒體清單；已被刪除時回應 410。"""
+    manifest = dependencies.archives.get_manifest(job.id)
+    if manifest is None:
+        logger.warning("找不到媒體清單", job_id=job.id)
+        raise ApiError(410, MANIFEST_EXPIRED_MESSAGE)
+    return manifest
 
 
 def _job_payload(job: Job) -> dict[str, Any]:
@@ -424,11 +448,10 @@ def _job_payload(job: Job) -> dict[str, Any]:
         "created_at": job.created_at.isoformat(),
         "updated_at": job.updated_at.isoformat(),
         "expires_at": job.expires_at.isoformat(),
-        "saved": job.saved,
+        "media_count": job.media_count,
         "failures": [
             {"tweet_id": f.tweet_id, "reason": f.reason} for f in job.failures
         ],
         "tweets_without_media": list(job.tweets_without_media),
         "error": job.error,
-        "files": [file.to_payload() for file in job.files],
     }

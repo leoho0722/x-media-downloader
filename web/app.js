@@ -34,9 +34,6 @@ const POLL_TIMEOUT_MS = 17 * 60 * 1000;
 /** 超過這個毫秒數才顯示進度條，避免很快完成時閃現（LeoKit Progress 規範）。 */
 const PROGRESS_DELAY_MS = 1000;
 
-/** 打包 zip 時的輪詢間隔（毫秒）。 */
-const SELECTION_POLL_MS = 2000;
-
 /** 各種媒體的名稱。 */
 const MEDIA_TYPE_LABELS = {
   photo: "照片",
@@ -47,7 +44,7 @@ const MEDIA_TYPE_LABELS = {
 /** 各種工作狀態對應的 Badge：狀態一律由圖示加文字表達，不只靠顏色。 */
 const STATUS_BADGES = {
   pending: { label: "排隊中", tone: "neutral", icon: "clock" },
-  running: { label: "下載中", tone: "brand", icon: "clock" },
+  running: { label: "處理中", tone: "brand", icon: "clock" },
   succeeded: { label: "已完成", tone: "success", icon: "check" },
   failed: { label: "失敗", tone: "danger", icon: "alert" },
 };
@@ -86,7 +83,7 @@ const ui = {
   jobResult: LK.h("div", { class: "job-result lk-stack" }),
   /**
    * Gallery 的狀態；下載工作成功後才有值。
-   * @type {null | {job: any, selected: Set<string>, count: HTMLElement,
+   * @type {null | {job: any, items: any[], selected: Set<string>, count: HTMLElement,
    *   actions: HTMLElement, banner: HTMLElement, tiles: Map<string, HTMLElement>,
    *   downloadAll: HTMLButtonElement, downloadSelected: HTMLButtonElement,
    *   packing: boolean}}
@@ -202,7 +199,7 @@ function startJobView() {
   ui.jobResult.replaceChildren();
   ui.progressTimer = window.setTimeout(() => {
     ui.jobProgress.replaceChildren(
-      LK.Progress({ ariaLabel: "正在下載媒體" }),
+      LK.Progress({ ariaLabel: "正在取得媒體清單" }),
     );
   }, PROGRESS_DELAY_MS);
 }
@@ -226,9 +223,9 @@ function statusText(job) {
     case "pending":
       return `已建立 ${count} 則推文的下載工作，等待開始處理。`;
     case "running":
-      return `正在下載 ${count} 則推文的媒體。`;
+      return `正在取得 ${count} 則推文的媒體清單。`;
     case "succeeded":
-      return `已下載 ${job.saved} 個檔案。勾選要下載的檔案，或全部下載成 zip 檔。`;
+      return `找到 ${job.media_count} 個檔案。勾選要下載的檔案，或全部下載成 zip 檔。`;
     default:
       return "這次下載沒有完成。";
   }
@@ -271,21 +268,36 @@ function formatDuration(ms) {
 }
 
 /**
+ * 把 API 回傳的媒體清單（key 為 `{作者}_{推文 ID}`）攤平成依推文順序
+ * 排列的媒體陣列；格式不正確的項目略過。
+ * @param {any} media API 回傳的 `media`。
+ * @returns {any[]}
+ */
+function manifestItems(media) {
+  if (!media || typeof media !== "object") {
+    return [];
+  }
+  return Object.values(media)
+    .flatMap((items) => (Array.isArray(items) ? items : []))
+    .filter((item) => typeof item?.file === "string");
+}
+
+/**
  * 建立一個 Gallery 項目的縮圖；沒有縮圖或載入失敗時顯示媒體種類。
- * @param {any} file API 回傳的檔案。
+ * @param {any} item 媒體清單中的一個媒體。
  * @returns {HTMLElement}
  */
-function galleryThumbnail(file) {
+function galleryThumbnail(item) {
   const fallback = LK.h("span", {
     class: "gallery-fallback footnote",
-    text: MEDIA_TYPE_LABELS[file.type] ?? "檔案",
+    text: MEDIA_TYPE_LABELS[item.type] ?? "檔案",
   });
-  if (typeof file.thumbnail_url !== "string" || !file.thumbnail_url.startsWith("https://")) {
+  if (typeof item.thumbnail_url !== "string" || !item.thumbnail_url.startsWith("https://")) {
     return fallback;
   }
   const image = LK.h("img", {
     class: "gallery-image",
-    src: file.thumbnail_url,
+    src: item.thumbnail_url,
     alt: "",
     loading: "lazy",
     decoding: "async",
@@ -296,19 +308,19 @@ function galleryThumbnail(file) {
 
 /**
  * 建立一個 Gallery 項目：按下切換是否選取。
- * @param {any} file API 回傳的檔案。
+ * @param {any} item 媒體清單中的一個媒體。
  * @returns {HTMLElement}
  */
-function galleryItem(file) {
-  const typeLabel = MEDIA_TYPE_LABELS[file.type] ?? "檔案";
+function galleryItem(item) {
+  const typeLabel = MEDIA_TYPE_LABELS[item.type] ?? "檔案";
   const children = [
-    galleryThumbnail(file),
+    galleryThumbnail(item),
     LK.h("span", { class: "gallery-check", "aria-hidden": "true" }, [
       LK.icon("check"),
     ]),
   ];
-  if (file.type !== "photo") {
-    const duration = formatDuration(file.duration_ms);
+  if (item.type !== "photo") {
+    const duration = formatDuration(item.duration_ms);
     children.push(
       LK.Badge({
         label: duration ? `${typeLabel} ${duration}` : typeLabel,
@@ -323,19 +335,19 @@ function galleryItem(file) {
       type: "button",
       class: "gallery-item",
       "aria-pressed": "false",
-      "aria-label": `選取${typeLabel}：${file.key}`,
-      title: file.key,
+      "aria-label": `選取${typeLabel}：${item.file}`,
+      title: item.file,
     },
     children,
   );
-  tile.addEventListener("click", () => toggleGalleryItem(file.key));
-  ui.gallery.tiles.set(file.key, tile);
+  tile.addEventListener("click", () => toggleGalleryItem(item.file));
+  ui.gallery.tiles.set(item.file, tile);
   return LK.h("li", { class: "gallery-cell" }, [tile]);
 }
 
 /**
  * 切換一個檔案的選取狀態。
- * @param {string} key 檔案的儲存鍵。
+ * @param {string} key 檔案在 zip 內的路徑（媒體清單的 `file`）。
  */
 function toggleGalleryItem(key) {
   const { selected } = ui.gallery;
@@ -352,11 +364,11 @@ function toggleGalleryItem(key) {
  * @param {boolean} all 是否全選。
  */
 function selectAllGallery(all) {
-  const { job, selected } = ui.gallery;
+  const { items, selected } = ui.gallery;
   selected.clear();
   if (all) {
-    for (const file of job.files) {
-      selected.add(file.key);
+    for (const item of items) {
+      selected.add(item.file);
     }
   }
   renderGallerySelection();
@@ -367,12 +379,12 @@ function selectAllGallery(all) {
  * 有選取時改由「下載選取的檔案」擔任，畫面上只有一個主要按鈕。
  */
 function renderGallerySelection() {
-  const { job, selected, count, actions, tiles, downloadAll, downloadSelected } =
+  const { items, selected, count, actions, tiles, downloadAll, downloadSelected } =
     ui.gallery;
   for (const [key, tile] of tiles) {
     tile.setAttribute("aria-pressed", String(selected.has(key)));
   }
-  count.textContent = `已選取 ${selected.size} / ${job.files.length} 個檔案`;
+  count.textContent = `已選取 ${selected.size} / ${items.length} 個檔案`;
   downloadAll.classList.toggle("lk-btn--primary", !selected.size);
   downloadAll.classList.toggle("lk-btn--secondary", selected.size > 0);
   const buttons = [downloadAll];
@@ -387,24 +399,24 @@ function renderGallerySelection() {
 }
 
 /**
- * 請後端把檔案打包成 zip，完成後開始下載。zip 只在使用者按下時才打包；
- * 同一組檔案打包過就直接沿用。
+ * 請後端依媒體清單下載檔案並打包成 zip，完成後開始下載。檔案只在使用者
+ * 按下時才下載；同一組檔案打包過就直接沿用。
  * @param {"all" | "selected"} scope 下載全部或選取的檔案。
  */
 async function downloadGalleryFiles(scope) {
   const gallery = ui.gallery;
-  const { job, selected, banner } = gallery;
+  const { job, items, selected, banner } = gallery;
   const all = scope === "all";
   const button = all ? gallery.downloadAll : gallery.downloadSelected;
   const other = all ? gallery.downloadSelected : gallery.downloadAll;
   if (gallery.packing || (!all && !selected.size)) {
     return;
   }
-  const keys = job.files
-    .map((file) => file.key)
+  const keys = items
+    .map((item) => item.file)
     .filter((key) => all || selected.has(key));
   const what =
-    keys.length === job.files.length
+    keys.length === items.length
       ? `全部 ${keys.length} 個檔案`
       : `選取的 ${keys.length} 個檔案`;
   const label = button.textContent;
@@ -412,16 +424,19 @@ async function downloadGalleryFiles(scope) {
   showBanner(banner, null);
   setButtonBusy(button, true, label);
   other.disabled = true;
-  shell.announcer.textContent = `正在打包${what}。`;
+  shell.announcer.textContent = `正在下載並打包${what}。`;
   try {
     const base = `${JOBS_API}/${job.job_id}/selections`;
     let selection = await callApi("POST", base, { keys });
     const deadline = Date.now() + POLL_TIMEOUT_MS;
+    let interval = POLL_STEP_MS;
     while (
       (selection.status === "pending" || selection.status === "running") &&
       Date.now() < deadline
     ) {
-      await sleep(SELECTION_POLL_MS);
+      await sleep(interval);
+      // 下載大檔案可能要一段時間，間隔逐步拉長以免觸發流量限制。
+      interval = Math.min(interval + POLL_STEP_MS, POLL_MAX_INTERVAL_MS);
       try {
         selection = await callApi(
           "GET",
@@ -437,6 +452,7 @@ async function downloadGalleryFiles(scope) {
     if (ui.gallery !== gallery) {
       return;
     }
+    const failures = Array.isArray(selection.failures) ? selection.failures : [];
     if (selection.status === "succeeded" && selection.download_url) {
       window.location.assign(selection.download_url);
       const again = LK.h(
@@ -444,19 +460,25 @@ async function downloadGalleryFiles(scope) {
         { class: "lk-btn lk-btn--plain lk-btn--sm label-sm", href: selection.download_url },
         ["重新下載"],
       );
+      const partial = failures.length
+        ? `zip 內有 ${selection.saved} 個檔案；${failures.length} 個檔案無法下載：${describeFileFailures(failures)}。`
+        : "";
       showBanner(banner, {
-        tone: "success",
-        message: `已開始下載${what}（zip）。沒有開始的話，請按「重新下載」。`,
+        tone: failures.length ? "warning" : "success",
+        message: `已開始下載${what}（zip）。${partial}沒有開始的話，請按「重新下載」。`,
         actions: [again],
       });
       shell.announcer.textContent = `已開始下載${what}。`;
     } else {
+      const reason = sentence(
+        selection.error ??
+          (Date.now() >= deadline ? "打包逾時" : "無法打包檔案"),
+      );
       showBanner(banner, {
         tone: "danger",
-        message: sentence(
-          selection.error ??
-            (Date.now() >= deadline ? "打包逾時" : "無法打包檔案"),
-        ),
+        message: failures.length
+          ? `${reason}無法下載的檔案：${describeFileFailures(failures)}。`
+          : reason,
       });
     }
   } catch (error) {
@@ -478,6 +500,19 @@ async function downloadGalleryFiles(scope) {
 }
 
 /**
+ * 列出下載失敗的檔案，最多列 3 個，其餘以數量表示。
+ * @param {{file: string, reason: string}[]} failures 下載失敗的檔案。
+ * @returns {string}
+ */
+function describeFileFailures(failures) {
+  const shown = failures
+    .slice(0, 3)
+    .map((failure) => `${failure.file}（${failure.reason}）`);
+  const more = failures.length - shown.length;
+  return more > 0 ? `${shown.join("、")} 等 ${failures.length} 個` : shown.join("、");
+}
+
+/**
  * 產生成功工作的 Gallery：勾選要下載的檔案，或全部下載。
  * @param {any} job API 回傳的工作內容。
  * @param {HTMLElement[]} issues 未完成推文的清單列。
@@ -490,12 +525,12 @@ function successView(job, issues) {
       LK.Banner({
         tone: "warning",
         icon: "alert",
-        message: `有 ${issues.length} 則推文沒有完整下載，原因列在下方；其餘媒體已下載。`,
+        message: `有 ${issues.length} 則推文無法取得媒體，原因列在下方；其餘媒體列在 Gallery。`,
       }),
     );
   }
-  const files = Array.isArray(job.files) ? job.files : [];
-  if (!files.length) {
+  const items = manifestItems(job.media);
+  if (!items.length) {
     return nodes;
   }
   const downloadAll = LK.Button({
@@ -509,7 +544,8 @@ function successView(job, issues) {
   });
   downloadSelected.id = "download-selected";
   ui.gallery = {
-    job: { ...job, files },
+    job,
+    items,
     selected: new Set(),
     count: LK.h("span", { id: "gallery-count", class: "footnote tabular" }),
     actions: LK.h("div", { class: "lk-card__foot gallery-actions" }),
@@ -540,17 +576,17 @@ function successView(job, issues) {
     LK.h(
       "ul",
       { id: "gallery", class: "gallery", "aria-label": "下載的媒體" },
-      files.map(galleryItem),
+      items.map(galleryItem),
     ),
   );
   const expires = new Date(job.expires_at);
   const retention = Number.isNaN(expires.getTime())
     ? ""
-    : `檔案保留到 ${dateTimeFormat.format(expires)}；`;
+    : `媒體清單保留到 ${dateTimeFormat.format(expires)}；`;
   nodes.push(
     LK.h("p", {
       class: "gallery-note footnote",
-      text: `${retention}按下下載後才會打包成 zip 檔，檔案較多時需要等候一下。`,
+      text: `${retention}按下下載後才會從 X 下載檔案並打包成 zip，檔案較多時需要等候一下。`,
     }),
     ui.gallery.banner,
     ui.gallery.actions,
@@ -601,7 +637,7 @@ function renderJob(job) {
   setSubmitPrimary(job.status !== "succeeded");
   shell.announcer.textContent =
     job.status === "succeeded"
-      ? `下載工作已完成，已下載 ${job.saved} 個檔案。`
+      ? `下載工作已完成，找到 ${job.media_count} 個檔案。`
       : "下載工作失敗。";
 }
 
@@ -851,7 +887,7 @@ function buildDownloadView() {
     [
       LK.h("p", {
         class: "page-intro callout",
-        text: "照片以原始尺寸下載，影片選擇最高位元率的版本；完成後可以挑選檔案，打包成 zip 檔下載。",
+        text: "照片以原始尺寸下載，影片選擇最高位元率的版本；先列出推文中的媒體，挑選後再下載並打包成 zip 檔。",
       }),
       passkeyTip(),
       LK.Card({ children: [form] }),
@@ -859,7 +895,7 @@ function buildDownloadView() {
       LK.h("div", { class: "page-note" }, [
         LK.h("p", {
           class: "footnote",
-          text: "下載的檔案保留 1 天，zip 下載連結 1 小時內有效；逾期請重新下載。",
+          text: "媒體清單保留 1 天，zip 下載連結 1 小時內有效；逾期請重新建立下載工作。",
         }),
         addPasskey,
       ]),

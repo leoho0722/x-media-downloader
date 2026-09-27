@@ -9,7 +9,11 @@ import respx
 from pydantic import SecretStr
 
 from x_media_downloader.config import Settings
-from x_media_downloader.downloader import DownloadStatus, MediaDownloader
+from x_media_downloader.downloader import (
+    DownloadStatus,
+    DownloadTask,
+    MediaDownloader,
+)
 from x_media_downloader.errors import ConfigurationError
 from x_media_downloader.models import (
     FetchFailure,
@@ -23,8 +27,11 @@ from x_media_downloader.providers.base import TweetProvider
 from x_media_downloader.providers.x_api_provider import DEFAULT_BASE_URL
 from x_media_downloader.service import (
     download_tweets,
+    fetch_plan,
     plan_downloads,
     run_download,
+    run_plan,
+    run_tasks,
 )
 from x_media_downloader.storage import LocalStorage
 
@@ -109,6 +116,7 @@ def test_plan_downloads_creates_one_task_per_media() -> None:
     ]
     assert plan.failures == []
     assert plan.tweets_without_media == []
+    assert {(t.tweet_id, t.author) for t in plan.tasks} == {("100", "alice")}
     # 網頁預覽用的縮圖與影片長度。
     assert [(t.thumbnail_url, t.duration_ms) for t in plan.tasks] == [
         ("https://pbs.twimg.com/media/PHOTO?format=jpg&name=small", None),
@@ -264,3 +272,101 @@ async def test_run_download_requires_bearer_token(tmp_path: Path) -> None:
 
     with pytest.raises(ConfigurationError, match="XMD_X_API_BEARER_TOKEN"):
         await run_download(settings, ["100"], storage=LocalStorage(tmp_path))
+
+
+async def test_fetch_plan_lists_media_without_downloading(
+    respx_mock: respx.MockRouter,
+) -> None:
+    provider = FakeProvider(
+        FetchResult(
+            tweets=[
+                Tweet(id="100", author="@alice", media=(PHOTO, VIDEO)),
+                Tweet(id="101", author="alice"),
+            ],
+            failures=[FetchFailure("404", "Not Found")],
+        )
+    )
+
+    plan = await fetch_plan(["100", "101", "404"], provider=provider)
+
+    assert [(t.author, t.key) for t in plan.tasks] == [
+        ("alice", "alice/100_1.jpg"),
+        ("alice", "alice/100_2.mp4"),
+    ]
+    assert plan.failures == [FetchFailure("404", "Not Found")]
+    assert plan.tweets_without_media == ["101"]
+    # 沒有下載任何媒體。
+    assert not respx_mock.calls
+
+
+async def test_run_plan_wires_x_api_provider(
+    respx_mock: respx.MockRouter,
+) -> None:
+    api = respx_mock.get(f"{DEFAULT_BASE_URL}/tweets").respond(
+        json={
+            "data": [
+                {
+                    "id": "100",
+                    "author_id": "1",
+                    "attachments": {"media_keys": ["3_1"]},
+                }
+            ],
+            "includes": {
+                "users": [{"id": "1", "username": "alice"}],
+                "media": [
+                    {
+                        "media_key": "3_1",
+                        "type": "photo",
+                        "url": "https://pbs.twimg.com/media/P.jpg",
+                    }
+                ],
+            },
+        }
+    )
+    settings = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        x_api_bearer_token=SecretStr("token"),
+    )
+
+    plan = await run_plan(settings, ["100"])
+
+    assert [(t.key, t.url) for t in plan.tasks] == [
+        (
+            "alice/100_1.jpg",
+            "https://pbs.twimg.com/media/P?format=jpg&name=orig",
+        )
+    ]
+    assert api.calls.last.request.headers["Authorization"] == "Bearer token"
+    assert len(respx_mock.calls) == 1
+
+
+async def test_run_tasks_downloads_given_tasks_without_x_api(
+    tmp_path: Path, respx_mock: respx.MockRouter
+) -> None:
+    ok = "https://pbs.twimg.com/media/P?format=jpg&name=orig"
+    gone = "https://video.twimg.com/v/1280x720/gone.mp4"
+    respx_mock.get(ok).respond(content=b"photo")
+    respx_mock.get(gone).respond(404)
+    settings = Settings(_env_file=None, retries=0)  # type: ignore[call-arg]
+    tasks = [
+        DownloadTask("100", "alice", MediaType.PHOTO, ok, "alice/100_1.jpg"),
+        DownloadTask("100", "alice", MediaType.VIDEO, gone, "alice/100_2.mp4"),
+    ]
+
+    results = await run_tasks(settings, tasks, storage=LocalStorage(tmp_path))
+
+    assert [r.status for r in results] == [
+        DownloadStatus.SAVED,
+        DownloadStatus.FAILED,
+    ]
+    assert results[1].error is not None
+    assert (tmp_path / "alice" / "100_1.jpg").read_bytes() == b"photo"
+    # 只下載媒體，不需要 Bearer Token，也不會呼叫 X API。
+    assert not any(
+        str(call.request.url).startswith(DEFAULT_BASE_URL)
+        for call in respx_mock.calls
+    )
+    assert all(
+        "Authorization" not in call.request.headers
+        for call in respx_mock.calls
+    )
