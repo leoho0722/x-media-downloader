@@ -15,6 +15,13 @@ TEMPLATE = ROOT / "template.yaml"
 BOOTSTRAP_TEMPLATE = ROOT / "deploy" / "cd-bootstrap.yaml"
 """GitHub Actions CD 的 AWS 資源範本。"""
 
+PSEUDO_PARAMETERS = {
+    "AWS::AccountId": "232756931323",
+    "AWS::Partition": "aws",
+    "AWS::Region": "ap-northeast-1",
+}
+"""計算 ``Sub`` 時使用的 CloudFormation 虛擬參數。"""
+
 DEPLOY_SUBJECT = (
     "repo:leoho0722@73574800/x-media-downloader@1390037948"
     ":environment:production"
@@ -144,3 +151,27 @@ def test_deploy_role_trusts_immutable_subject(
     )
     output = bootstrap["Outputs"]["DeployRoleSubject"]["Value"]
     assert _render(output, parameters) == subject
+
+
+def test_both_cd_roles_can_expand_sam_transform(
+    bootstrap: dict[str, Any],
+) -> None:
+    transform = _load(TEMPLATE)["Transform"]
+    parameters = PSEUDO_PARAMETERS | {
+        name: spec["Default"] for name, spec in bootstrap["Parameters"].items()
+    }
+
+    # 以 CloudFormation 執行角色部署時，SAM transform 也以該角色展開；
+    # 缺少這個權限時建立 change set 會失敗。
+    for role in ("GitHubDeployRole", "CloudFormationExecutionRole"):
+        properties = bootstrap["Resources"][role]["Properties"]
+        allowed = {
+            _render(statement["Resource"], parameters)
+            for policy in properties["Policies"]
+            for statement in policy["PolicyDocument"]["Statement"]
+            if statement["Action"] == "cloudformation:CreateChangeSet"
+        }
+        assert (
+            "arn:aws:cloudformation:ap-northeast-1:aws:transform/"
+            f"{transform.removeprefix('AWS::')}"
+        ) in allowed, role

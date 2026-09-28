@@ -133,6 +133,12 @@ Resources:
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
+              # 建立 change set 時指定了這個角色，CloudFormation 也以它展開
+              # template.yaml 的 SAM transform。
+              - Sid: SamTransform
+                Effect: Allow
+                Action: cloudformation:CreateChangeSet
+                Resource: !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:aws:transform/Serverless-2016-10-31"
               # SAM 產生的 Lambda 角色名稱為 <stack>-<函式>Role-<亂數>。
               - Sid: LambdaRoles
                 Effect: Allow
