@@ -31,8 +31,10 @@ dev = [
     "moto[dynamodb,s3,ssm]>=5.2.3",
     "pytest>=9.1.1",
     "pytest-asyncio>=1.4.0",
+    "pyyaml>=6.0.3",
     "respx>=0.23.1",
     "ruff>=0.16.9",
+    "types-pyyaml>=6.0.12.20260906",
 ]
 
 [build-system]

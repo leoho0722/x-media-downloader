@@ -431,9 +431,11 @@ CD 使用的工具版本寫在 `.github/workflows/cd.yml`（SAM CLI、uv、各�
 ```bash
 aws cloudformation describe-stack-events \
   --stack-name x-media-downloader \
-  --query "StackEvents[?contains(ResourceStatus, 'FAILED')].[LogicalResourceId, ResourceStatusReason]" \
+  --query "reverse(StackEvents[?contains(ResourceStatus, 'FAILED') && ResourceStatusReason!='Resource creation cancelled'])[].[LogicalResourceId, ResourceStatusReason]" \
   --output table
 ```
+
+最上面那一列就是最先失敗的資源，通常就是根本原因。其他資源只會顯示「Resource creation cancelled」（被連帶取消），這個指令已經過濾掉。
 
 | 症狀 | 原因與處理 |
 | --- | --- |

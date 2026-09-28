@@ -267,13 +267,10 @@ Resources:
           AllowedFirstAuthFactors:
             - PASSWORD
             - WEB_AUTHN
-      # passkey 綁定在登入頁的網域上，需與 UserPoolDomain 一致。
-      WebAuthnRelyingPartyID: !Sub
-        - "${Prefix}.auth.${AWS::Region}.amazoncognito.com"
-        - Prefix: !If
-            - UseDefaultAuthDomainPrefix
-            - !Sub "xmd-${AWS::AccountId}"
-            - !Ref AuthDomainPrefix
+      # passkey 綁定在登入頁的網域上。不指定 WebAuthnRelyingPartyID：沒有
+      # Cognito 自訂網域時，預設就是這個 User Pool 的前綴網域
+      # （UserPoolDomain）。前綴網域要等 User Pool 建立後才存在，建立時直接
+      # 指定會被 Cognito 拒絕（RelyingPartyId cannot be reserved domain…）。
       WebAuthnUserVerification: preferred
 
   AdminGroup:
