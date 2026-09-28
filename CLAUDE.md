@@ -124,4 +124,5 @@ CI（`.github/workflows/ci.yml`）會執行上面所有檢查，另外加上 act
 - 本機以 `scripts/deploy.sh` 部署；CD 使用相同的腳本，但設定 `SAM_CONFIG_ENV=ci`（設定組見 `samconfig.toml`）。
 - 部署參數覆寫（`--parameter-overrides`、`SAM_PARAMETER_OVERRIDES`）只會改列出的參數；沒有列出的參數沿用上一次部署的值（`sam deploy` 對它們送出 `UsePreviousValue`），不會回到預設值。
 - 在 `template.yaml` 新增資源或權限時，要一併檢查 `deploy/cd-bootstrap.yaml` 中 CloudFormation 執行角色的權限，否則 CD 會部署失敗。
+- CD 的部署角色以 GitHub OIDC token 的 `sub` 比對。這個 repository 建立於 2026-07-15 之後，GitHub 簽發 immutable 格式（`repo:leoho0722@73574800/x-media-downloader@1390037948:environment:production`），只有名稱的舊格式會被 STS 拒絕（`Not authorized to perform sts:AssumeRoleWithWebIdentity`）。`tests/test_template.py` 檢查部署角色的條件。
 - `.aws-sam/` 是建置產物，不要提交。

@@ -255,7 +255,7 @@ Cognito 登入頁使用前綴網域 `xmd-<帳號 ID>.auth.<區域>.amazoncognito
 GitHub Actions 以 **OIDC** 取得暫時的 AWS 憑證，GitHub 上不存放任何 AWS 金鑰。所需的 AWS 資源由 `scripts/bootstrap-cd.sh <區域>` 以 `deploy/cd-bootstrap.yaml` 建立一次（stack `xmd-github-cd`）：
 
 - **GitHub 的 OIDC provider**：帳號已經有時沿用。
-- **GitHub Actions 部署角色**：只有 `leoho0722/x-media-downloader` 在 `production` Environment 執行的 job 能取得。只能對 `x-media-downloader` stack 建立與執行 change set、上傳建置產物、同步網頁 bucket 與清除 CloudFront 快取。
+- **GitHub Actions 部署角色**：只有 `leoho0722/x-media-downloader` 在 `production` Environment 執行的 job 能取得。比對的是 GitHub OIDC token 的 `sub`，採用 GitHub 的 immutable 格式（名稱後面帶 owner 與 repository 的數字 ID：`repo:leoho0722@73574800/x-media-downloader@1390037948:environment:production`），名稱被別人重新註冊也無法冒用。只能對 `x-media-downloader` stack 建立與執行 change set、上傳建置產物、同步網頁 bucket 與清除 CloudFront 快取。
 - **CloudFormation 執行角色**：只有 CloudFormation 能取得，用來建立 `template.yaml` 的資源；IAM、Lambda、DynamoDB、S3、EventBridge、SSM 的權限限縮在這個 stack 建立的資源名稱。
 - **SAM 建置產物 bucket**：30 天後自動刪除。
 

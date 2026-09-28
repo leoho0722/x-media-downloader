@@ -22,6 +22,16 @@ bootstrap_stack="${BOOTSTRAP_STACK_NAME:-xmd-github-cd}"
 app_stack="${STACK_NAME:-x-media-downloader}"
 repository="${GITHUB_REPOSITORY:-leoho0722/x-media-downloader}"
 environment="${GITHUB_ENVIRONMENT:-production}"
+# GitHub OIDC token 的 sub 帶有 owner 與 repository 的數字 ID（見
+# deploy/cd-bootstrap.yaml）。預設值是 leoho0722/x-media-downloader 的 ID；
+# 以 GITHUB_REPOSITORY 指定其他 repository 時要一併指定。
+if [[ -n "${GITHUB_REPOSITORY:-}" ]] &&
+  [[ -z "${GITHUB_OWNER_ID:-}" || -z "${GITHUB_REPOSITORY_ID:-}" ]]; then
+  echo "指定 GITHUB_REPOSITORY 時，也要指定 GITHUB_OWNER_ID 與 GITHUB_REPOSITORY_ID（見 docs/deploy-github-actions.md 第 6 節）。" >&2
+  exit 2
+fi
+owner_id="${GITHUB_OWNER_ID:-73574800}"
+repository_id="${GITHUB_REPOSITORY_ID:-1390037948}"
 
 # 重新執行時沿用第一次的選擇：provider 若是由這個 stack 建立的，改成
 # false 會讓 CloudFormation 把它刪除。
@@ -51,6 +61,8 @@ aws cloudformation deploy \
   --no-fail-on-empty-changeset \
   --parameter-overrides \
     "GitHubRepository=${repository}" \
+    "GitHubOwnerId=${owner_id}" \
+    "GitHubRepositoryId=${repository_id}" \
     "GitHubEnvironment=${environment}" \
     "AppStackName=${app_stack}" \
     "CreateOidcProvider=${create_provider}"
@@ -79,4 +91,9 @@ cat <<TEXT
 
 需要覆寫 template.yaml 的參數時，另外設定 SAM_PARAMETER_OVERRIDES，
 例如「AuthDomainPrefix=my-xmd EmailDailyLimit=40」。
+
+部署角色只接受 sub 為以下值的 OIDC token（CD 無法取得角色時，與 CD 記錄
+中「顯示 OIDC token 的 sub」印出的值比對）：
+
+  $(stack_output DeployRoleSubject)
 TEXT
