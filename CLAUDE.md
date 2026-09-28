@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-在這個 repository 工作時的指引。給使用者看的說明在 `README.md`，部署步驟在 `docs/DEPLOY.md`。
+在這個 repository 工作時的指引。給使用者看的說明在 `README.md`；部署文件在 `docs/`：`DEPLOY.md`（總覽與選擇）、`deploy-local.md`（本地部署）、`deploy-github-actions.md`（GitHub Actions 自動部署）。
 
 ## 專案概要
 
@@ -15,7 +15,7 @@ X（Twitter）媒體下載器，下載推文中最高畫質的照片與影片。
 
 - 需求資訊不足、或有多種合理解讀時，先提出問題討論，不要自行猜測補完。
 - 新增或升級套件一律使用最新版本。GitHub Actions 與 CI 用到的工具（SAM CLI、cfn-lint、actionlint、shellcheck）要寫死版本號。
-- 行為改變時，同步更新 `README.md`、`docs/DEPLOY.md` 與範本檔（`.env.example`、`urls.example.json`、`web/config.example.json`）。
+- 行為改變時，同步更新 `README.md`、`docs/` 的部署文件與範本檔（`.env.example`、`urls.example.json`、`web/config.example.json`）。兩份部署指南刻意各自完整（讀者只看其中一份），兩邊共同的步驟（AWS 身分、第一位管理員、疑難排解等）修改時要一起改。
 - commit 訊息使用正體中文：第一行摘要改了什麼，需要時再以條列說明。
 
 ## 常用指令
@@ -122,5 +122,6 @@ CI（`.github/workflows/ci.yml`）會執行上面所有檢查，另外加上 act
 ## 部署
 
 - 本機以 `scripts/deploy.sh` 部署；CD 使用相同的腳本，但設定 `SAM_CONFIG_ENV=ci`（設定組見 `samconfig.toml`）。
+- 部署參數覆寫（`--parameter-overrides`、`SAM_PARAMETER_OVERRIDES`）只會改列出的參數；沒有列出的參數沿用上一次部署的值（`sam deploy` 對它們送出 `UsePreviousValue`），不會回到預設值。
 - 在 `template.yaml` 新增資源或權限時，要一併檢查 `deploy/cd-bootstrap.yaml` 中 CloudFormation 執行角色的權限，否則 CD 會部署失敗。
 - `.aws-sam/` 是建置產物，不要提交。

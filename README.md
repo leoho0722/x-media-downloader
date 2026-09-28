@@ -137,7 +137,7 @@ downloads/bob/9876543210/gif_1.mp4
 
 設定來源優先順序：CLI 選項 > 環境變數 > `.env`；留空的值視為未設定。
 
-**X API 憑證**：Dev 與 Prod 各一組，對應 X Developer Console 中兩個環境的 App（「Keys and tokens」頁面的 API Key、API Key Secret 與 Bearer Token）。本機以 CLI 測試時用 Dev（預設）；部署到 Lambda 的服務使用 Prod，Lambda 從 SSM 讀取 Prod 的 Bearer Token（可用 `scripts/put-bearer-token.sh` 把 `.env` 中 Prod 的值存進 SSM，見 [部署指南](docs/DEPLOY.md#3-把-x-api-bearer-token-存進-ssm)）。
+**X API 憑證**：Dev 與 Prod 各一組，對應 X Developer Console 中兩個環境的 App（「Keys and tokens」頁面的 API Key、API Key Secret 與 Bearer Token）。本機以 CLI 測試時用 Dev（預設）；部署到 Lambda 的服務使用 Prod，Lambda 從 SSM 讀取 Prod 的 Bearer Token（本地部署以 `scripts/put-bearer-token.sh` 把 `.env` 中 Prod 的值存進 SSM；GitHub Actions 部署在管理後台的「憑證管理」設定，見[部署指南](docs/DEPLOY.md)）。
 
 | 環境變數 | 預設值 | 說明 |
 | --- | --- | --- |
@@ -217,43 +217,20 @@ flowchart LR
 
 ### 部署
 
-> 完整的手把手步驟（事前準備、GitHub Actions 設定、第一位管理員、日常維運、疑難排解與移除）見 **[docs/DEPLOY.md](docs/DEPLOY.md)**；以下為摘要。
+兩種部署方式擇一，步驟都寫成可以從頭照做到完成的指南：
 
-合併到 `main` 後會由 GitHub Actions 自動部署（見下方的「自動部署（GitHub Actions CD）」）；以下是在本機手動部署的步驟，第一次設定 Bearer Token 與管理員時也會用到。
+- **[本地部署](docs/deploy-local.md)**：在自己的電腦以 SAM CLI 建置並部署（`scripts/deploy.sh`）。
+- **[GitHub Actions 自動部署](docs/deploy-github-actions.md)**：合併到 `main` 後先跑 CI，通過才部署；一次性的 AWS 設定在 AWS CloudShell 完成，本機不需要安裝工具。
 
-前置作業：已設定 AWS 認證（`aws configure` 或 SSO），並安裝 AWS CLI 與 SAM CLI（Dev Container 已內建）。
+兩者的比較、部署了哪些 AWS 資源，以及從本地部署改用 GitHub Actions 的方式，見 **[docs/DEPLOY.md](docs/DEPLOY.md)**。
 
-1. 把 X API Bearer Token 存到 SSM Parameter Store（SecureString）：
+部署完成後，第一位管理員以 `scripts/invite-user.sh`（邀請自己）與 `scripts/add-admin.sh`（加入 `admins` 群組）建立。之後在管理後台的「邀請管理」邀請使用者即可：邀請信會附上臨時密碼與登入網址，使用者首次登入時設定新密碼，之後可以按「新增 passkey」，改用 Face ID、Touch ID 等方式登入。臨時密碼 7 天內有效，過期時在邀請清單按「重新寄送」。
 
-   ```bash
-   aws ssm put-parameter \
-     --name /x-media-downloader/x-api-bearer-token \
-     --type SecureString \
-     --value '<你的 Bearer Token>'
-   ```
+Cognito 登入頁使用前綴網域 `xmd-<帳號 ID>.auth.<區域>.amazoncognito.com`；同一個帳號與區域要部署第二份 stack 時，請以 `AuthDomainPrefix` 指定其他前綴。
 
-2. 建置並部署（第一次加上 `--guided` 以選擇區域等設定）：
+#### 部署參數
 
-   ```bash
-   scripts/deploy.sh --guided
-   ```
-
-   腳本會依序執行 `sam build`、`sam deploy`，依 stack 輸出產生 `web/config.json`（Cognito 登入網址與 app client ID，不含祕密），再把 `web/` 同步到 S3 並清除 CloudFront 快取，最後印出 Web 網址。
-
-   Cognito 登入頁使用前綴網域 `xmd-<帳號 ID>.auth.<區域>.amazoncognito.com`；同一個帳號與區域要部署第二份 stack 時，請以 `AuthDomainPrefix` 指定其他前綴。
-
-3. 設定第一位管理員（只需要做一次）：
-
-   ```bash
-   scripts/invite-user.sh you@example.com   # 邀請自己，收信後完成首次登入
-   scripts/add-admin.sh you@example.com     # 加入 admins 群組
-   ```
-
-   重新登入 Web 介面後，頁首會出現「管理後台」。
-
-4. 之後在管理後台的「邀請管理」邀請使用者即可：邀請信會附上臨時密碼與登入網址。使用者首次登入時設定新密碼，之後可以按「新增 passkey」，改用 Face ID、Touch ID 等方式登入。臨時密碼 7 天內有效，過期時在邀請清單按「重新寄送」。
-
-可在部署時覆寫的參數（`sam deploy --parameter-overrides`）：
+可在部署時覆寫的參數：本地部署以 `scripts/deploy.sh --parameter-overrides "參數=值 …"`，GitHub Actions 以 Environment 變數 `SAM_PARAMETER_OVERRIDES` 指定。只會改列出的參數；**沒有列出的參數沿用上一次部署的值**（第一次部署時為預設值），要改回預設值時請明確寫出。
 
 | 參數 | 預設值 | 說明 |
 | --- | --- | --- |
@@ -271,47 +248,20 @@ flowchart LR
 | `WorkerEphemeralStorageSize` | `2048` | Worker `/tmp` 空間（MB），需容納一次下載的所有媒體 |
 | `LogLevel` | `INFO` | 寫到 CloudWatch Logs 的最低等級 |
 
-### 自動部署（GitHub Actions CD）
+#### GitHub Actions CD 的運作方式
 
 `.github/workflows/cd.yml`：push 到 `main`（例如合併 Pull Request）時，先跑完 CI（`ci.yml`），通過後在 GitHub Environment `production` 執行 `scripts/deploy.sh`（`SAM_CONFIG_ENV=ci`：不需確認 change set，沒有變更也不算失敗），完成後在 Environment 顯示 Web 網址。也可以在 Actions 頁面手動執行（Run workflow）。同一時間只部署一次，後來的部署排隊等候。
 
-GitHub Actions 以 **OIDC** 取得暫時的 AWS 憑證，GitHub 上不存放任何 AWS 金鑰。第一次設定：
+GitHub Actions 以 **OIDC** 取得暫時的 AWS 憑證，GitHub 上不存放任何 AWS 金鑰。所需的 AWS 資源由 `scripts/bootstrap-cd.sh <區域>` 以 `deploy/cd-bootstrap.yaml` 建立一次（stack `xmd-github-cd`）：
 
-1. 依上方手動部署的步驟 1 建立 Bearer Token 的 SSM 參數（CD 不會碰這個值，之後可在管理後台更換）。
-2. 用有 IAM 管理權限的 AWS 憑證執行一次 bootstrap（每個帳號與區域一次）：
-
-   ```bash
-   scripts/bootstrap-cd.sh ap-northeast-1
-   ```
-
-   會以 `deploy/cd-bootstrap.yaml` 建立 stack `xmd-github-cd`：
-
-   - **GitHub 的 OIDC provider**：帳號已經有時沿用。
-   - **GitHub Actions 部署角色**：只有 `leoho0722/x-media-downloader` 在 `production` Environment 執行的 job 能取得。只能對 `x-media-downloader` stack 建立與執行 change set、上傳建置產物、同步網頁 bucket 與清除 CloudFront 快取。
-   - **CloudFormation 執行角色**：只有 CloudFormation 能取得，用來建立 `template.yaml` 的資源；IAM、Lambda、DynamoDB、S3、EventBridge、SSM 的權限限縮在這個 stack 建立的資源名稱。
-   - **SAM 建置產物 bucket**：30 天後自動刪除。
-
-   要用於其他 repository、Environment 或 stack 名稱時，以環境變數 `GITHUB_REPOSITORY`、`GITHUB_ENVIRONMENT`、`STACK_NAME` 指定。
-
-3. 在 GitHub repository 的 **Settings → Environments** 建立 `production`，把腳本印出的值設為這個 Environment 的變數（Variables，不是 Secrets）：
-
-   | 變數 | 說明 |
-   | --- | --- |
-   | `AWS_REGION` | 部署的區域 |
-   | `AWS_DEPLOY_ROLE_ARN` | GitHub Actions 部署角色 |
-   | `AWS_CFN_EXECUTION_ROLE_ARN` | CloudFormation 執行角色 |
-   | `SAM_ARTIFACTS_BUCKET` | SAM 建置產物 bucket |
-   | `SAM_PARAMETER_OVERRIDES`（選填） | 覆寫上表的參數，例如 `AuthDomainPrefix=my-xmd EmailDailyLimit=40` |
-   | `STACK_NAME`（選填） | 預設 `x-media-downloader`；需與 bootstrap 時相同 |
-
-   建議在 Environment 設定 **Deployment branches** 只允許 `main`；需要人工核准時加上 **Required reviewers**。
-
-4. 合併到 `main` 或手動執行 CD 即會部署。第一次部署完成後，再依手動部署的步驟 3 設定第一位管理員。
+- **GitHub 的 OIDC provider**：帳號已經有時沿用。
+- **GitHub Actions 部署角色**：只有 `leoho0722/x-media-downloader` 在 `production` Environment 執行的 job 能取得。只能對 `x-media-downloader` stack 建立與執行 change set、上傳建置產物、同步網頁 bucket 與清除 CloudFront 快取。
+- **CloudFormation 執行角色**：只有 CloudFormation 能取得，用來建立 `template.yaml` 的資源；IAM、Lambda、DynamoDB、S3、EventBridge、SSM 的權限限縮在這個 stack 建立的資源名稱。
+- **SAM 建置產物 bucket**：30 天後自動刪除。
 
 注意：
 
-- 還沒設定上述變數時，CD 會略過部署並留下警告；只設定了一部分則會失敗。
-- `SAM_PARAMETER_OVERRIDES` 沒有列出的參數一律使用預設值（CloudFormation 不會沿用先前手動部署時的值），請把需要的參數都列上。
+- 部署所需的值（區域、兩個角色的 ARN、建置產物 bucket）設為 GitHub Environment `production` 的變數（Variables，不是 Secrets），步驟見 [GitHub Actions 自動部署](docs/deploy-github-actions.md#7-建立-github-environment-與變數)。還沒設定時 CD 會略過部署並留下警告；只設定了一部分則會失敗。
 - `template.yaml` 使用新的 AWS 服務時，要在 `deploy/cd-bootstrap.yaml` 的 CloudFormation 執行角色加上對應權限，再重新執行 `scripts/bootstrap-cd.sh`。
 - 能 push 到 `main` 的人就能部署（包括修改 Lambda 的 IAM 角色），請以 branch protection 保護 `main`。
 
