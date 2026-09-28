@@ -175,3 +175,18 @@ def test_both_cd_roles_can_expand_sam_transform(
             "arn:aws:cloudformation:ap-northeast-1:aws:transform/"
             f"{transform.removeprefix('AWS::')}"
         ) in allowed, role
+
+
+def test_passkey_route_requires_login(resources: dict[str, Any]) -> None:
+    events = resources["ApiFunction"]["Properties"]["Events"]
+    [event] = [
+        event["Properties"]
+        for event in events.values()
+        if event["Properties"]["Path"] == "/api/passkeys"
+    ]
+    auth = resources["DownloaderApi"]["Properties"]["Auth"]
+
+    assert event["Method"] == "get"
+    # 沒有自己的 Auth 設定，套用 API 預設的 Cognito authorizer。
+    assert "Auth" not in event
+    assert auth["DefaultAuthorizer"] == "CognitoAuthorizer"

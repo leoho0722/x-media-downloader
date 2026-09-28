@@ -104,7 +104,7 @@ def invitation_email(*, username: str, code: str, url: str | None) -> str:
         "最高畫質的照片與影片。</p>"
         f"<p>帳號：{username}<br>臨時密碼：<strong>{code}</strong></p>"
         f"{link}"
-        "<p>首次登入時需要設定新密碼；之後可以在網頁上新增 passkey，"
+        "<p>首次登入時需要設定新密碼；之後可以在網頁上新增 Passkey，"
         "改用 Face ID、Touch ID 或裝置螢幕鎖登入。</p>"
         "<p>臨時密碼 7 天內有效，過期請聯絡邀請你的人重新寄送。</p>"
     )

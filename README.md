@@ -7,7 +7,7 @@
 - Provider 架構：推文來源與下載流程解耦，方便日後擴充
 - **第一版：CLI**（`xmd`）
 - **第二版：AWS Lambda（Serverless）+ Web 介面**，先把推文的媒體網址存成 JSON 清單並在 Gallery 顯示，使用者挑選後才下載、打包成 zip 並提供限時下載連結
-- Web 介面採用 **LeoKit Design System**，以 **Cognito 邀請制登入**（密碼或 passkey），每人每日有下載工作上限
+- Web 介面採用 **LeoKit Design System**，以 **Cognito 邀請制登入**（密碼或 Passkey），每人每日有下載工作上限
 - 管理員有獨立的**管理後台**：邀請使用者（寄信額度用完時自動排到隔天寄送）、管理帳號、查看用量、更換 X API Bearer Token
 - **XMDLogger**：以正體中文輸出 log，terminal 為易讀文字、CloudWatch 為可查詢的 JSON
 
@@ -162,7 +162,7 @@ downloads/bob/9876543210/gif_1.mp4
 
 ```mermaid
 flowchart LR
-    Browser["瀏覽器<br/>web/"] -->|"登入（Code + PKCE）"| Cognito["Cognito<br/>managed login<br/>密碼／passkey"]
+    Browser["瀏覽器<br/>web/"] -->|"登入（Code + PKCE）"| Cognito["Cognito<br/>managed login<br/>密碼／Passkey"]
     Browser -->|HTTPS| CF["CloudFront"]
     CF -->|"/*"| WebBucket[("S3<br/>靜態網頁")]
     CF -->|"/api/*（ID token）"| APIGW["API Gateway REST API<br/>Cognito authorizer"]
@@ -190,7 +190,7 @@ flowchart LR
 
 流程：
 
-1. 使用者在 Cognito managed login 以密碼或 passkey 登入，Web 介面以 Authorization Code + PKCE 取得 token；之後每個 API 請求都在 `Authorization` 標頭帶上 ID token，由 API Gateway 的 Cognito authorizer 驗證。
+1. 使用者在 Cognito managed login 以密碼或 Passkey 登入，Web 介面以 Authorization Code + PKCE 取得 token；之後每個 API 請求都在 `Authorization` 標頭帶上 ID token，由 API Gateway 的 Cognito authorizer 驗證。
 2. Web 介面送出 `POST /api/jobs`，API Lambda 先扣除使用者今天的配額，再建立工作（DynamoDB）並**非同步**呼叫 Worker Lambda，立即回應工作 ID。
 3. Worker Lambda 從 SSM 讀取 Bearer Token，透過 X API 取得推文，重用第一版的畫質選擇（`service.run_plan`）找出每個媒體最高畫質的網址，存成**媒體清單** JSON（`manifests/<工作 ID>.json`）後更新工作狀態。這時**還沒有下載任何媒體**。
 4. Web 介面輪詢 `GET /api/jobs/{job_id}`（間隔 2 秒起逐步拉長到 10 秒）；完成後 API 讀取媒體清單一併回傳，Web 介面顯示 **Gallery**：縮圖網格（照片、影片、GIF），可以勾選要下載的檔案，或「全部下載（zip）」。每位使用者只能查詢自己的工作。
@@ -207,7 +207,7 @@ flowchart LR
 | --- | --- |
 | 部署 | AWS SAM（`template.yaml`），以 Makefile + uv 依 `uv.lock` 建置 |
 | Lambda | Python 3.14、arm64（Graviton） |
-| 登入 | Cognito User Pool（Essentials 方案）邀請制：只有管理員能建立帳號；以密碼或 passkey 登入，最長維持 30 天 |
+| 登入 | Cognito User Pool（Essentials 方案）邀請制：只有管理員能建立帳號；以密碼或 Passkey 登入，最長維持 30 天 |
 | 管理後台 | `admins` 群組的使用者可以使用：邀請管理（一次最多 10 位，寄信額度用完時排到隔天自動寄送）、使用者管理、用量總覽、憑證管理 |
 | 用量限制 | 每人每日 20 個下載工作（`Asia/Taipei` 零點重置，超過回應 `429`）；整個 API 另有每秒 5 次、瞬間 10 次的流量上限 |
 | 單次上限 | 每個工作最多 20 則推文 |
@@ -224,7 +224,7 @@ flowchart LR
 
 兩者的比較、部署了哪些 AWS 資源，以及從本地部署改用 GitHub Actions 的方式，見 **[docs/DEPLOY.md](docs/DEPLOY.md)**。
 
-部署完成後，第一位管理員以 `scripts/invite-user.sh`（邀請自己）與 `scripts/add-admin.sh`（加入 `admins` 群組）建立。之後在管理後台的「邀請管理」邀請使用者即可：邀請信會附上臨時密碼與登入網址，使用者首次登入時設定新密碼，之後可以按「新增 passkey」，改用 Face ID、Touch ID 等方式登入。臨時密碼 7 天內有效，過期時在邀請清單按「重新寄送」。
+部署完成後，第一位管理員以 `scripts/invite-user.sh`（邀請自己）與 `scripts/add-admin.sh`（加入 `admins` 群組）建立。之後在管理後台的「邀請管理」邀請使用者即可：邀請信會附上臨時密碼與登入網址，使用者首次登入時設定新密碼，之後可以按「新增 Passkey」，改用 Face ID、Touch ID 等方式登入。臨時密碼 7 天內有效，過期時在邀請清單按「重新寄送」。
 
 Cognito 登入頁使用前綴網域 `xmd-<帳號 ID>.auth.<區域>.amazoncognito.com`；同一個帳號與區域要部署第二份 stack 時，請以 `AuthDomainPrefix` 指定其他前綴。
 
@@ -279,7 +279,9 @@ GitHub Actions 以 **OIDC** 取得暫時的 AWS 憑證，GitHub 上不存放任�
 登入（`web/auth.js`）：
 
 - 以 Authorization Code + PKCE（S256）導向 Cognito managed login（正體中文介面），`state` 與 code verifier 暫存在 `sessionStorage`，導回後立即從網址清除授權碼。
-- token 存在 `localStorage`：ID token 每小時到期，到期前以 refresh token 自動換新；refresh token 30 天後失效，需要重新登入。API 回 `401` 時會先換新 token 重試一次。
+- token 存在 `localStorage`：ID token 與 access token 每小時到期，到期前以 refresh token 自動換新；refresh token 30 天後失效，需要重新登入。API 回 `401` 時會先換新 token 重試一次。
+- API 以 ID token 驗證身分；access token 只在查詢 Passkey 時交給 `GET /api/passkeys`（Cognito 的 `ListWebAuthnCredentials` 只接受 access token）。
+- 下載頁的「改用 Passkey 登入」提示只在使用者還沒有 Passkey 時顯示：每次載入頁面查詢一次，查詢失敗時不顯示；使用者關閉後不再顯示也不再查詢。頁面下方的「新增 Passkey」一直保留，可以為其他裝置新增。
 - 登出時撤銷 refresh token、清除本機 token，並導向 Cognito 登出頁清除登入頁的 session。
 管理後台（`admin.js`，網址 `#admin/<功能>`）：
 
@@ -290,7 +292,7 @@ GitHub Actions 以 **OIDC** 取得暫時的 AWS 憑證，GitHub 上不存放任�
 - **用量總覽**：今天的下載工作總數、活躍使用者、寄信額度，以及每位使用者的用量與使用比例。
 - **憑證管理**：
   - X API Bearer Token：顯示是否已設定、末 4 碼與最後更新時間，可以更換（寫入 SSM SecureString）。Worker 每個工作都重新讀取，更換後立即生效。
-  - 使用者登入憑證：選擇使用者後，寄送重設密碼的驗證碼，或讓對方在所有裝置登出。passkey 只能由使用者本人登入後移除（Cognito 的限制）。
+  - 使用者登入憑證：選擇使用者後，寄送重設密碼的驗證碼，或讓對方在所有裝置登出。Passkey 只能由使用者本人登入後移除（Cognito 的限制）。
 - 對話框使用原生 `dialog`（焦點鎖、Esc 關閉交給瀏覽器），外觀沿用 LeoKit Dialog；破壞性操作的確認按鈕使用 destructive 樣式。
 - 是否為管理員由 API 依驗證過的 token 判斷，前端只用來決定是否顯示。
 - 因為 token 存在 `localStorage`，頁面以 Content-Security-Policy 限制只能載入本站的程式與樣式，並只允許連線到本站與 Cognito；圖片另外允許 Gallery 縮圖所在的 `pbs.twimg.com`。
@@ -321,6 +323,8 @@ scripts/update-leokit.sh v0.2.0   # 省略參數則重新建置 VERSION 記錄�
 ```
 
 `GET /api/quota`：查詢今天的配額（不會扣除），格式同上方的 `quota`。
+
+`GET /api/passkeys`：查詢自己是否已經註冊 Passkey，回應 `{"registered": true}` 或 `{"registered": false}`。除了 ID token，還要以 `X-Cognito-Access-Token` 標頭帶上 access token（Cognito 的 `ListWebAuthnCredentials` 只接受 access token，API 不會把它寫進 log）。缺少標頭回應 `400`，access token 無效或已撤銷回應 `401`，Cognito 暫時無法使用時回應 `502`。
 
 管理後台 API（`/api/admin/*`，限 `admins` 群組，其他人回應 `403`）：
 

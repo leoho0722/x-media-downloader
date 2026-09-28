@@ -73,7 +73,7 @@ flowchart LR
 
 這份文件以東京（`ap-northeast-1`）為例。第 4 節的 IAM Identity Center、第 5 節的 CloudShell 與之後的部署都使用這個區域：在 AWS 主控台右上角切換區域，CloudShell 會自動使用主控台目前的區域。
 
-> 區域需要支援 Lambda 的 Python 3.14（arm64）執行環境與 Cognito 的 passkey；主要的商用區域都支援。部署後要換區域，需要在新區域重新設定與部署，使用者也要重新邀請。
+> 區域需要支援 Lambda 的 Python 3.14（arm64）執行環境與 Cognito 的 Passkey；主要的商用區域都支援。部署後要換區域，需要在新區域重新設定與部署，使用者也要重新邀請。
 
 ---
 
@@ -83,7 +83,7 @@ bootstrap 與邀請管理員要在 AWS 主控台的 CloudShell 中，以有管�
 
 AWS 帳號由公司或他人管理時，請管理者提供有 `AdministratorAccess`（或相當權限）、可以登入主控台的身分，直接跳到第 5 節。
 
-**先保護 root 使用者**：以 root 登入 [AWS 主控台](https://console.aws.amazon.com/) → 右上角帳號名稱 →「Security credentials」→「Multi-factor authentication (MFA)」→「Assign MFA device」，建議使用 passkey 或驗證器 App。
+**先保護 root 使用者**：以 root 登入 [AWS 主控台](https://console.aws.amazon.com/) → 右上角帳號名稱 →「Security credentials」→「Multi-factor authentication (MFA)」→「Assign MFA device」，建議使用 Passkey 或驗證器 App。
 
 接著擇一建立日常使用的身分：
 
@@ -321,7 +321,7 @@ AuthDomainPrefix=my-xmd DailyJobLimit=30 EmailDailyLimit=40
    ```
 
 5. 回到 Web 介面，**登出後重新登入**（群組資訊在登入時才會寫進 token）。頁首出現「管理後台」即完成。
-6. （建議）按「新增 passkey」，改用 Face ID、Touch ID 或裝置螢幕鎖登入。
+6. （建議）按「新增 Passkey」，改用 Face ID、Touch ID 或裝置螢幕鎖登入。
 
 之後的使用者請在「管理後台 → 邀請管理 → 新增邀請」邀請。每天可寄出的信件數量有上限（預設 50 封），超過時邀請會自動排到隔天寄出。
 
@@ -465,7 +465,7 @@ aws cloudformation describe-stack-events \
 | 部分檔案「無法下載」 | 推文在建立工作後被刪除或設為不公開，其餘檔案仍會打包。 |
 | 查詢工作時出現「媒體清單已過期」 | 超過保留天數（`ArchiveRetentionDays`，預設 1 天），請重新建立下載工作。 |
 | 收不到邀請信 | 檢查垃圾郵件；到「管理後台 → 邀請管理」確認是否因每日寄信額度用完而排程到隔天。 |
-| 無法新增 passkey | passkey 綁定在 Cognito 的登入網域；請使用支援 passkey 的瀏覽器與裝置，並從 Web 介面的「新增 passkey」進入。 |
+| 無法新增 Passkey | Passkey 綁定在 Cognito 的登入網域；請使用支援 Passkey 的瀏覽器與裝置，並從 Web 介面的「新增 Passkey」進入。 |
 
 ---
 

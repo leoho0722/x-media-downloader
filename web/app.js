@@ -10,13 +10,16 @@ const JOBS_API = "/api/jobs";
 /** 查詢今天剩餘配額的 API 路徑。 */
 const QUOTA_API = "/api/quota";
 
+/** 查詢使用者是否已經有 Passkey 的 API 路徑。 */
+const PASSKEYS_API = "/api/passkeys";
+
 /** 登入、登出後導回的網址；需與 Cognito app client 的 callback URL 一致。 */
 const REDIRECT_URI = `${window.location.origin}/`;
 
 /** 管理後台的網址片段：`#admin` 或 `#admin/<功能>`。 */
 const ADMIN_ROUTE = /^#admin(?:\/([a-z-]+))?$/;
 
-/** 在 localStorage 記錄「不再顯示 passkey 提示」時使用的鍵。 */
+/** 在 localStorage 記錄「不再顯示 Passkey 提示」時使用的鍵。 */
 const PASSKEY_TIP_STORAGE_KEY = "xmd.passkeyTipDismissed";
 
 /** 每個工作最多可包含的推文數，需與後端設定一致。 */
@@ -91,6 +94,13 @@ const ui = {
   gallery: null,
   /** 下載頁的內容；第一次顯示時建立，之後切換畫面也保留輸入與進度。 */
   view: null,
+  /**
+   * 「改用 Passkey 登入」的提示；使用者關閉過則為 `null`。
+   * @type {null | HTMLElement}
+   */
+  passkeyTip: null,
+  /** 這次載入頁面後是否已經查詢過 Passkey。 */
+  passkeyChecked: false,
   /** 延遲顯示進度條的計時器。 */
   progressTimer: 0,
 };
@@ -834,7 +844,7 @@ function showSignedOut(message) {
       LK.EmptyState({
         icon: "user",
         title: "登入後開始下載",
-        body: "這是邀請制服務，請使用邀請信上的電子郵件登入；可以使用密碼或 passkey。",
+        body: "這是邀請制服務，請使用邀請信上的電子郵件登入；可以使用密碼或 Passkey。",
         actions: [signIn],
       }),
     ],
@@ -850,7 +860,9 @@ function showSignedOut(message) {
 }
 
 /**
- * 建立「改用 passkey 登入」的提示；使用者關閉後不再顯示。
+ * 建立「改用 Passkey 登入」的提示；使用者關閉後不再顯示。
+ *
+ * 一開始先隱藏，查詢到使用者還沒有 Passkey 才顯示（見 `refreshPasskeyTip`）。
  * @returns {HTMLElement | null}
  */
 function passkeyTip() {
@@ -862,11 +874,11 @@ function passkeyTip() {
     return null;
   }
   const tip = LK.Tip({
-    title: "改用 passkey 登入",
+    title: "改用 Passkey 登入",
     message: "設定後可以用 Face ID、Touch ID 或裝置螢幕鎖登入，不必輸入密碼。",
     actions: [
       LK.Button({
-        label: "新增 passkey",
+        label: "新增 Passkey",
         variant: "secondary",
         size: "sm",
         onClick: () => window.location.assign(auth.passkeyUrl),
@@ -878,10 +890,37 @@ function passkeyTip() {
         undefined,
       );
       tip.remove();
+      ui.passkeyTip = null;
     },
   });
   tip.id = "passkey-tip";
+  tip.hidden = true;
   return tip;
+}
+
+/**
+ * 查詢使用者是否已經有 Passkey，還沒有才顯示提示。
+ *
+ * 新增 Passkey 要先前往 Cognito 的頁面，回到本站時會重新載入，所以每次載入
+ * 只查詢一次；查詢失敗時維持隱藏。
+ */
+async function refreshPasskeyTip() {
+  if (!ui.passkeyTip || ui.passkeyChecked) {
+    return;
+  }
+  ui.passkeyChecked = true;
+  try {
+    const data = await callApi("GET", PASSKEYS_API, undefined, {
+      withAccessToken: true,
+    });
+    if (ui.passkeyTip) {
+      ui.passkeyTip.hidden = data?.registered !== false;
+    }
+  } catch (error) {
+    if (error instanceof AuthError && error.expired) {
+      showSignedOut(error.message);
+    }
+  }
 }
 
 /**
@@ -922,12 +961,13 @@ function buildDownloadView() {
   ui.jobCard.hidden = true;
 
   const addPasskey = LK.Button({
-    label: "新增 passkey",
+    label: "新增 Passkey",
     variant: "plain",
     size: "sm",
     onClick: () => window.location.assign(auth.passkeyUrl),
   });
   addPasskey.id = "add-passkey";
+  ui.passkeyTip = passkeyTip();
   return LK.h(
     "section",
     { id: "download", class: "lk-stack lk-stack--loose" },
@@ -936,7 +976,7 @@ function buildDownloadView() {
         class: "page-intro callout",
         text: "照片以原始尺寸下載，影片選擇最高位元率的版本；先列出推文中的媒體，挑選後再下載並打包成 zip 檔。",
       }),
-      passkeyTip(),
+      ui.passkeyTip,
       LK.Card({ children: [form] }),
       ui.jobCard,
       LK.h("div", { class: "page-note" }, [
@@ -970,6 +1010,7 @@ function showSignedIn() {
   shell.main.replaceChildren(ui.view, shell.announcer);
   applyTheme();
   refreshQuota();
+  refreshPasskeyTip();
 }
 
 /**

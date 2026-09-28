@@ -4,6 +4,9 @@
  * Cognito 登入：以 Authorization Code + PKCE 導向 Cognito managed login，
  * 登入後把 token 存在 localStorage，ID token 過期前以 refresh token 換新。
  * refresh token 最長 30 天有效，到期後需要重新登入。
+ *
+ * API 以 ID token 驗證身分；access token 只在查詢使用者是否已有 Passkey 時
+ * 交給本站 API（Cognito 的 ListWebAuthnCredentials 只接受 access token）。
  */
 
 /** 登入設定檔的路徑，由 scripts/deploy.sh 依 stack 輸出產生。 */
@@ -15,7 +18,7 @@ const SESSION_STORAGE_KEY = "xmd.session";
 /** 登入流程進行中，在 sessionStorage 保存 state 與 PKCE verifier 的鍵。 */
 const PKCE_STORAGE_KEY = "xmd.pkce";
 
-/** 向 Cognito 要求的 OAuth scope；最後一個讓使用者能在登入頁新增 passkey。 */
+/** 向 Cognito 要求的 OAuth scope；最後一個讓使用者能在登入頁新增 Passkey。 */
 const OAUTH_SCOPES = "openid email aws.cognito.signin.user.admin";
 
 /** Cognito 登入頁使用的語言。 */
@@ -108,6 +111,29 @@ function decodeJwtPayload(token) {
   return JSON.parse(new TextDecoder().decode(bytes));
 }
 
+/**
+ * 解析 JWT 的 payload；格式不正確時回傳 `null`。
+ * @param {string} token JWT。
+ * @returns {any}
+ */
+function safeJwtPayload(token) {
+  try {
+    return decodeJwtPayload(token);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 保存在 localStorage 的登入 token。
+ * @typedef {object} Session
+ * @property {string} idToken 呼叫本站 API 時使用的 ID token。
+ * @property {string | undefined} accessToken 查詢 Passkey 時使用的 access
+ *   token；舊版保存的 session 沒有。
+ * @property {string} refreshToken 換新 token 時使用的 refresh token。
+ * @property {number} expiresAt ID token 與 access token 較早的到期時間（毫秒）。
+ */
+
 /** Cognito 登入狀態與 token 管理。 */
 class CognitoAuth {
   /**
@@ -124,7 +150,7 @@ class CognitoAuth {
     this.redirectUri = redirectUri;
     /**
      * 目前的登入 token；未登入時為 `null`。
-     * @type {null | {idToken: string, refreshToken: string, expiresAt: number}}
+     * @type {null | Session}
      */
     this.session = this.loadSession();
     /**
@@ -203,7 +229,7 @@ class CognitoAuth {
     }
   }
 
-  /** 新增 passkey 的 Cognito 頁面網址；新增完成後導回本站。 */
+  /** 新增 Passkey 的 Cognito 頁面網址；新增完成後導回本站。 */
   get passkeyUrl() {
     const params = new URLSearchParams({
       client_id: this.clientId,
@@ -287,7 +313,29 @@ class CognitoAuth {
   }
 
   /**
-   * 以 refresh token 換新 ID token；refresh token 失效時登出。
+   * 回傳有效的 access token，快過期或還沒有時先換新。
+   *
+   * 舊版只保存 ID token 與 refresh token，這類 session 第一次呼叫時換新。
+   * @returns {Promise<string>}
+   */
+  async accessToken() {
+    if (!this.session) {
+      throw new AuthError("請先登入。", { expired: true });
+    }
+    if (
+      !this.session.accessToken ||
+      Date.now() >= this.session.expiresAt - TOKEN_REFRESH_MARGIN_MS
+    ) {
+      await this.refresh();
+    }
+    if (!this.session?.accessToken) {
+      throw new AuthError("登入服務沒有回傳 access token，請稍後再試。");
+    }
+    return this.session.accessToken;
+  }
+
+  /**
+   * 以 refresh token 換新 ID token 與 access token；refresh token 失效時登出。
    * @returns {Promise<void>}
    */
   refresh() {
@@ -360,11 +408,22 @@ class CognitoAuth {
    * @param {string} refreshToken 要保存的 refresh token。
    */
   saveSession(tokens, refreshToken) {
-    const claims = decodeJwtPayload(tokens.id_token);
+    const accessToken =
+      typeof tokens.access_token === "string" ? tokens.access_token : undefined;
+    let expiresAt = Number(decodeJwtPayload(tokens.id_token).exp) * 1000;
+    // 兩個 token 都要有效，以較早到期的為準；access token 無法解析時只看
+    // ID token。
+    const accessExpiresAt = accessToken
+      ? Number(safeJwtPayload(accessToken)?.exp) * 1000
+      : NaN;
+    if (Number.isFinite(accessExpiresAt)) {
+      expiresAt = Math.min(expiresAt, accessExpiresAt);
+    }
     this.session = {
       idToken: tokens.id_token,
+      accessToken,
       refreshToken,
-      expiresAt: Number(claims.exp) * 1000,
+      expiresAt,
     };
     safeStorage(
       () =>
@@ -375,7 +434,9 @@ class CognitoAuth {
 
   /**
    * 讀取保存的 token；內容不完整時視為未登入。
-   * @returns {null | {idToken: string, refreshToken: string, expiresAt: number}}
+   *
+   * 舊版保存的 session 沒有 access token，仍視為已登入。
+   * @returns {null | Session}
    */
   loadSession() {
     const session = safeStorage(
@@ -388,6 +449,9 @@ class CognitoAuth {
       !Number.isFinite(session?.expiresAt)
     ) {
       return null;
+    }
+    if (typeof session.accessToken !== "string") {
+      session.accessToken = undefined;
     }
     return session;
   }

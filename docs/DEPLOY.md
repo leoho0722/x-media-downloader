@@ -24,7 +24,7 @@
 | 元件 | 用途 |
 | --- | --- |
 | CloudFront + S3（網頁 bucket） | 提供 Web 介面；`/api/*` 轉送到 API Gateway |
-| Cognito User Pool（Essentials 方案） | 邀請制登入（密碼或 passkey）、`admins` 群組 |
+| Cognito User Pool（Essentials 方案） | 邀請制登入（密碼或 Passkey）、`admins` 群組 |
 | API Gateway + API Lambda | 下載工作、配額、管理後台的 API |
 | Worker Lambda | 呼叫 X API 產生媒體清單；使用者按下下載時下載並打包 zip |
 | 自訂訊息 Lambda、排程寄送 Lambda | 附登入網址的邀請信、寄信額度用完時排到隔天寄送 |

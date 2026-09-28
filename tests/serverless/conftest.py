@@ -24,6 +24,7 @@ from x_media_downloader.serverless.invitations import (
     InviteResult,
 )
 from x_media_downloader.serverless.jobs import JobRepository
+from x_media_downloader.serverless.passkeys import PasskeyDirectory
 from x_media_downloader.serverless.usage import EmailBudget, UsageRepository
 from x_media_downloader.serverless.users import UserDirectory
 
@@ -56,6 +57,9 @@ TAIPEI = ZoneInfo("Asia/Taipei")
 
 TOKEN_PARAMETER = "/x-media-downloader/x-api-bearer-token"
 """測試用的 SSM 參數名稱。"""
+
+ACCESS_TOKEN = "access-token-of-user-1"
+"""``USER`` 的 access token（假值）。"""
 
 NOW = datetime(2026, 9, 27, 12, 0, tzinfo=UTC)
 """測試使用的固定時間。"""
@@ -310,6 +314,9 @@ class FakeCognitoIdp:
         self.errors: dict[str, tuple[str, str]] = {}
         """指定方法要拋出的錯誤（錯誤代碼、訊息）。"""
 
+        self.passkeys: dict[str, int] = {}
+        """access token 對應的 Passkey 數量；不在其中的 token 視為無效。"""
+
     def add_user(
         self,
         username: str,
@@ -392,6 +399,34 @@ class FakeCognitoIdp:
         """模擬 ``AdminUserGlobalSignOut``：讓使用者在所有裝置登出。"""
         self._record("admin_user_global_sign_out", kwargs)
 
+    def list_web_authn_credentials(self, **kwargs: Any) -> dict[str, Any]:
+        """模擬 ``ListWebAuthnCredentials``：列出 token 擁有者的 Passkey。"""
+        self._check("list_web_authn_credentials")
+        token = kwargs["AccessToken"]
+        if token not in self.passkeys:
+            raise ClientError(
+                {
+                    "Error": {
+                        "Code": "NotAuthorizedException",
+                        "Message": "Invalid Access Token",
+                    }
+                },
+                "list_web_authn_credentials",
+            )
+        count = min(self.passkeys[token], kwargs.get("MaxResults", 20))
+        return {
+            "Credentials": [
+                {
+                    "CredentialId": f"credential-{n}",
+                    "FriendlyCredentialName": f"裝置 {n}",
+                    "RelyingPartyId": "xmd.auth.example.test",
+                    "AuthenticatorTransports": ["internal"],
+                    "CreatedAt": NOW,
+                }
+                for n in range(count)
+            ]
+        }
+
     def _record(self, method: str, kwargs: dict[str, Any]) -> dict[str, Any]:
         """記錄會修改狀態的呼叫，並回傳對應的使用者。"""
         self._check(method)
@@ -465,6 +500,16 @@ def user_directory(
 
 
 @pytest.fixture
+def passkey_directory(cognito_idp: FakeCognitoIdp) -> PasskeyDirectory:
+    """回傳使用假 Cognito client 的 Passkey 查詢元件。
+
+    ``USER`` 的 access token 有效，但還沒有註冊 Passkey。
+    """
+    cognito_idp.passkeys[ACCESS_TOKEN] = 0
+    return PasskeyDirectory(cognito_idp)
+
+
+@pytest.fixture
 def ssm_client(aws_environment: None) -> Any:
     """回傳 moto 的 SSM client。"""
     return boto3.client("ssm", region_name=REGION)
@@ -500,6 +545,7 @@ def dependencies(
     admin_dependencies: AdminDependencies,
     archives: ArchiveStore,
     launcher: FakeLauncher,
+    passkey_directory: PasskeyDirectory,
     clock: FakeClock,
 ) -> ApiDependencies:
     """回傳以 moto 與假元件組成的 API 相依元件。"""
@@ -510,5 +556,6 @@ def dependencies(
         admin=admin_dependencies,
         archives=archives,
         launcher=launcher,
+        passkeys=passkey_directory,
         clock=clock,
     )

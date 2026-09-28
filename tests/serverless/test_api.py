@@ -3,6 +3,7 @@
 import base64
 import json
 import logging
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -30,12 +31,14 @@ from x_media_downloader.serverless.jobs import (
 from x_media_downloader.serverless.manifest import Manifest
 
 from .conftest import (
+    ACCESS_TOKEN,
     ARCHIVE_BUCKET,
     OTHER_USER,
     REGION,
     USER,
     USER_POOL_ID,
     FakeClock,
+    FakeCognitoIdp,
     FakeLauncher,
     set_lambda_env,
 )
@@ -206,14 +209,8 @@ def test_create_job_lists_invalid_urls(dependencies: ApiDependencies) -> None:
 def test_create_job_marks_job_failed_when_worker_cannot_start(
     dependencies: ApiDependencies, jobs_table: Any
 ) -> None:
-    failing = ApiDependencies(
-        settings=dependencies.settings,
-        repository=dependencies.repository,
-        usage=dependencies.usage,
-        admin=dependencies.admin,
-        archives=dependencies.archives,
-        launcher=FakeLauncher(RuntimeError("Lambda 無法呼叫")),
-        clock=dependencies.clock,
+    failing = replace(
+        dependencies, launcher=FakeLauncher(RuntimeError("Lambda 無法呼叫"))
     )
 
     response = handle_request(_post({"urls": ["1"]}), failing)
@@ -425,6 +422,103 @@ def test_get_quota(dependencies: ApiDependencies) -> None:
     }
     # 查詢不會用掉配額。
     assert _body(handle_request(event, dependencies))["used"] == 1
+
+
+def _get_passkeys(
+    token: str | None = ACCESS_TOKEN,
+    *,
+    header_name: str = "X-Cognito-Access-Token",
+    user: str | None = USER,
+) -> dict[str, Any]:
+    """建立 ``GET /api/passkeys`` 的 API Gateway 事件。"""
+    return {
+        "httpMethod": "GET",
+        "resource": "/api/passkeys",
+        "headers": {} if token is None else {header_name: token},
+        "requestContext": _request_context(user),
+    }
+
+
+def test_get_passkeys_before_registering(
+    dependencies: ApiDependencies,
+) -> None:
+    response = handle_request(_get_passkeys(), dependencies)
+
+    assert response["statusCode"] == 200
+    assert _body(response) == {"registered": False}
+
+
+def test_get_passkeys_after_registering(
+    dependencies: ApiDependencies, cognito_idp: FakeCognitoIdp
+) -> None:
+    cognito_idp.passkeys[ACCESS_TOKEN] = 2
+
+    response = handle_request(_get_passkeys(), dependencies)
+
+    assert response["statusCode"] == 200
+    assert _body(response) == {"registered": True}
+
+
+def test_get_passkeys_header_name_is_case_insensitive(
+    dependencies: ApiDependencies, cognito_idp: FakeCognitoIdp
+) -> None:
+    cognito_idp.passkeys[ACCESS_TOKEN] = 1
+
+    response = handle_request(
+        _get_passkeys(header_name="x-cognito-access-token"), dependencies
+    )
+
+    assert _body(response) == {"registered": True}
+
+
+def test_get_passkeys_requires_access_token(
+    dependencies: ApiDependencies,
+) -> None:
+    response = handle_request(_get_passkeys(None), dependencies)
+
+    assert response["statusCode"] == 400
+    assert "X-Cognito-Access-Token" in _body(response)["message"]
+
+
+def test_get_passkeys_requires_login(dependencies: ApiDependencies) -> None:
+    response = handle_request(_get_passkeys(user=None), dependencies)
+
+    assert response["statusCode"] == 401
+
+
+def test_get_passkeys_with_rejected_access_token(
+    dependencies: ApiDependencies,
+) -> None:
+    response = handle_request(_get_passkeys("revoked-token"), dependencies)
+
+    assert response["statusCode"] == 401
+    assert _body(response)["message"] == "登入已失效，請重新登入"
+
+
+def test_get_passkeys_when_cognito_fails(
+    dependencies: ApiDependencies, cognito_idp: FakeCognitoIdp
+) -> None:
+    cognito_idp.errors["list_web_authn_credentials"] = (
+        "InternalErrorException",
+        "Internal error",
+    )
+
+    response = handle_request(_get_passkeys(), dependencies)
+
+    assert response["statusCode"] == 502
+
+
+def test_get_passkeys_does_not_log_access_token(
+    dependencies: ApiDependencies, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="xmd")
+
+    handle_request(_get_passkeys(), dependencies)
+    handle_request(_get_passkeys("revoked-token"), dependencies)
+
+    assert "已查詢 Passkey" in caplog.text
+    assert ACCESS_TOKEN not in caplog.text
+    assert "revoked-token" not in caplog.text
 
 
 def test_unknown_route_returns_404(dependencies: ApiDependencies) -> None:
@@ -738,14 +832,8 @@ def test_create_selection_limit(
 def test_create_selection_launch_failure(
     dependencies: ApiDependencies,
 ) -> None:
-    failing = ApiDependencies(
-        settings=dependencies.settings,
-        repository=dependencies.repository,
-        usage=dependencies.usage,
-        admin=dependencies.admin,
-        archives=dependencies.archives,
-        launcher=FakeLauncher(RuntimeError("Lambda 無法呼叫")),
-        clock=dependencies.clock,
+    failing = replace(
+        dependencies, launcher=FakeLauncher(RuntimeError("Lambda 無法呼叫"))
     )
     job_id = _succeeded_job(dependencies)
 
