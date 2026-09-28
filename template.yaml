@@ -539,6 +539,14 @@ Resources:
             RestApiId: !Ref DownloaderApi
             Path: /api/quota
             Method: get
+        # 以使用者的 access token 向 Cognito 查詢是否已有 passkey；
+        # ListWebAuthnCredentials 不經過 IAM，不需要額外權限。
+        GetPasskeys:
+          Type: Api
+          Properties:
+            RestApiId: !Ref DownloaderApi
+            Path: /api/passkeys
+            Method: get
         # 管理後台（限 admins 群組，由 API Lambda 檢查）。
         AdminListInvitations:
           Type: Api

@@ -13,6 +13,9 @@
 - ``GET /api/jobs/{job_id}/selections/{selection_id}``：查詢打包狀態；
   完成後附上 zip 下載連結。
 - ``GET /api/quota``：查詢今天剩餘的下載工作數量。
+- ``GET /api/passkeys``：查詢使用者是否已經註冊 passkey；以
+  ``X-Cognito-Access-Token`` 標頭帶入使用者的 access token（見
+  :mod:`passkeys`），回應為 ``{"registered": true}``。
 - ``/api/admin/*``：管理後台（限管理員，見 :mod:`admin_api`）。
 
 登入驗證由 API Gateway 的 Cognito authorizer 處理，使用者身分從
@@ -44,6 +47,7 @@ from x_media_downloader.serverless.apigw import (
     BadRequestError,
     Response,
     claims,
+    header,
     json_body,
     json_response,
     path_parameter,
@@ -62,6 +66,11 @@ from x_media_downloader.serverless.jobs import (
     utc_now,
 )
 from x_media_downloader.serverless.manifest import Manifest
+from x_media_downloader.serverless.passkeys import (
+    InvalidAccessTokenError,
+    PasskeyDirectory,
+    PasskeyLookupError,
+)
 from x_media_downloader.serverless.usage import (
     QuotaExceededError,
     UsageRepository,
@@ -79,6 +88,9 @@ SELECTION_ID_PATTERN = re.compile(r"[0-9a-f]{16}")
 
 MANIFEST_EXPIRED_MESSAGE = "媒體清單已過期，請重新建立下載工作"
 """找不到媒體清單（已被 lifecycle 規則刪除）時的訊息。"""
+
+ACCESS_TOKEN_HEADER = "X-Cognito-Access-Token"
+"""``GET /api/passkeys`` 帶入使用者 access token 的請求標頭。"""
 
 
 class WorkerLauncher(Protocol):
@@ -143,6 +155,9 @@ class ApiDependencies:
     launcher: WorkerLauncher
     """啟動 Worker 的元件。"""
 
+    passkeys: PasskeyDirectory
+    """查詢使用者是否已經註冊 passkey 的元件。"""
+
     clock: Clock = utc_now
     """回傳目前時間的函式。"""
 
@@ -167,6 +182,7 @@ def handler(event: Mapping[str, Any], context: object) -> Response:
         launcher=LambdaWorkerLauncher(
             aws.lambda_client(), config.worker_function
         ),
+        passkeys=aws.passkey_directory(),
     )
     with log_context(aws_request_id=getattr(context, "aws_request_id", None)):
         return handle_request(event, dependencies)
@@ -202,6 +218,8 @@ def handle_request(
                 case ("GET", "/api/quota"):
                     quota = dependencies.usage.current(user)
                     return json_response(200, quota.to_payload())
+                case ("GET", "/api/passkeys"):
+                    return _get_passkeys(event, dependencies)
                 case (_, str() as path) if path.startswith(ADMIN_PREFIX):
                     return handle_admin(event, dependencies.admin, verified)
                 case _:
@@ -216,6 +234,26 @@ def handle_request(
             return json_response(
                 exc.status_code, {"message": str(exc), **exc.details}
             )
+
+
+def _get_passkeys(
+    event: Mapping[str, Any], dependencies: ApiDependencies
+) -> Response:
+    """回應使用者是否已經註冊 passkey。
+
+    access token 只用來呼叫 Cognito，不寫進 log。
+    """
+    access_token = header(event, ACCESS_TOKEN_HEADER)
+    if not access_token:
+        raise BadRequestError(f"缺少 {ACCESS_TOKEN_HEADER} 標頭")
+    try:
+        registered = dependencies.passkeys.has_passkey(access_token)
+    except InvalidAccessTokenError as exc:
+        raise ApiError(401, "登入已失效，請重新登入") from exc
+    except PasskeyLookupError as exc:
+        raise ApiError(502, "暫時無法查詢 passkey，請稍後再試") from exc
+    logger.debug("已查詢 passkey", registered=registered)
+    return json_response(200, {"registered": registered})
 
 
 def _create_job(

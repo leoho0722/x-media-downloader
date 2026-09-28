@@ -279,7 +279,9 @@ GitHub Actions 以 **OIDC** 取得暫時的 AWS 憑證，GitHub 上不存放任�
 登入（`web/auth.js`）：
 
 - 以 Authorization Code + PKCE（S256）導向 Cognito managed login（正體中文介面），`state` 與 code verifier 暫存在 `sessionStorage`，導回後立即從網址清除授權碼。
-- token 存在 `localStorage`：ID token 每小時到期，到期前以 refresh token 自動換新；refresh token 30 天後失效，需要重新登入。API 回 `401` 時會先換新 token 重試一次。
+- token 存在 `localStorage`：ID token 與 access token 每小時到期，到期前以 refresh token 自動換新；refresh token 30 天後失效，需要重新登入。API 回 `401` 時會先換新 token 重試一次。
+- API 以 ID token 驗證身分；access token 只在查詢 passkey 時交給 `GET /api/passkeys`（Cognito 的 `ListWebAuthnCredentials` 只接受 access token）。
+- 下載頁的「改用 passkey 登入」提示只在使用者還沒有 passkey 時顯示：每次載入頁面查詢一次，查詢失敗時不顯示；使用者關閉後不再顯示也不再查詢。頁面下方的「新增 passkey」一直保留，可以為其他裝置新增。
 - 登出時撤銷 refresh token、清除本機 token，並導向 Cognito 登出頁清除登入頁的 session。
 管理後台（`admin.js`，網址 `#admin/<功能>`）：
 
@@ -321,6 +323,8 @@ scripts/update-leokit.sh v0.2.0   # 省略參數則重新建置 VERSION 記錄�
 ```
 
 `GET /api/quota`：查詢今天的配額（不會扣除），格式同上方的 `quota`。
+
+`GET /api/passkeys`：查詢自己是否已經註冊 passkey，回應 `{"registered": true}` 或 `{"registered": false}`。除了 ID token，還要以 `X-Cognito-Access-Token` 標頭帶上 access token（Cognito 的 `ListWebAuthnCredentials` 只接受 access token，API 不會把它寫進 log）。缺少標頭回應 `400`，access token 無效或已撤銷回應 `401`，Cognito 暫時無法使用時回應 `502`。
 
 管理後台 API（`/api/admin/*`，限 `admins` 群組，其他人回應 `403`）：
 

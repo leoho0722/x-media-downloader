@@ -4,6 +4,20 @@
 
 格式參考 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，版本號遵循 [Semantic Versioning](https://semver.org/)，對應的 Git tag 為 `release-v<版本>`。
 
+## [0.1.1] - 2026-09-28
+
+### 新增
+
+- API：`GET /api/passkeys` 回應使用者是否已經註冊 passkey（`{"registered": true}`）。除了 ID token，另外以 `X-Cognito-Access-Token` 標頭帶入 access token；API Lambda 以它呼叫 Cognito 的 `ListWebAuthnCredentials`（不經過 IAM，Lambda 角色不需要額外權限），access token 不寫進 log
+
+### 變更
+
+- Web：登入後在 `localStorage` 另外保存 access token，與 ID token 一起換新；0.1.0 保存的登入狀態沒有 access token，第一次查詢 passkey 時自動以 refresh token 換新
+
+### 修正
+
+- Web：已經註冊 passkey 的使用者，下載頁不再顯示「改用 passkey 登入」的提示。提示一開始隱藏，每次載入頁面查詢一次，還沒有 passkey 才顯示；查詢失敗時不顯示。頁面下方的「新增 passkey」保留
+
 ## [0.1.0] - 2026-09-28
 
 第一個版本。
@@ -54,4 +68,5 @@
 - uv、ruff、pytest（respx、moto）與 Dev Container
 - CI：ruff、pytest、cfn-lint、actionlint、shellcheck 與 Web 的 JavaScript 語法檢查
 
+[0.1.1]: https://github.com/leoho0722/x-media-downloader/releases/tag/release-v0.1.1
 [0.1.0]: https://github.com/leoho0722/x-media-downloader/releases/tag/release-v0.1.0

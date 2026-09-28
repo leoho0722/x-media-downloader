@@ -64,6 +64,7 @@ CI（`.github/workflows/ci.yml`）會執行上面所有檢查，另外加上 act
   - API：`api.py`、`admin_api.py`，共用 `apigw.py`。
   - Worker：`worker.py`；打包進度由 `selection_progress.py` 計算並節流寫進 DynamoDB 的打包紀錄。
   - Cognito 自訂訊息：`messages.py`。
+  - passkey 查詢：`passkeys.py`，以使用者的 access token 呼叫 `ListWebAuthnCredentials`（Cognito 沒有管理員版的 API，也不經過 IAM）。
   - 排程寄送邀請：`invitation_sender.py`。
   - AWS client 與設定集中在 `aws.py`，以 `@cache` 建立。
 - `web/`：原生 JavaScript，沒有建置步驟。
@@ -107,6 +108,7 @@ CI（`.github/workflows/ci.yml`）會執行上面所有檢查，另外加上 act
   - Lambda 只從 SSM SecureString 讀取 Prod 的 Bearer Token。
 - 憑證不可以放進 GitHub（Secrets 或 Variables）、Lambda 環境變數、程式碼、log 或錯誤訊息。`.env`、`urls.json`、`web/config.json` 已列在 `.gitignore`。
 - 設定中的憑證欄位使用 `SecretStr`，不能出現在 `repr` 中。
+- Web 的 access token 只以 `X-Cognito-Access-Token` 標頭交給 `GET /api/passkeys`；其他 API 一律以 ID token 驗證。API 不能把 access token 寫進 log 或錯誤訊息。
 - shell 腳本傳遞機密時，用 stdin 或暫存檔（例如 `curl --config -`、`aws ... file://`），不要放在指令參數。腳本不 `source` `.env`，只讀取需要的鍵。
 
 ## 測試

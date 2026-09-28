@@ -87,6 +87,15 @@ def user_id(claims: Mapping[str, Any]) -> str | None:
     return sub if isinstance(sub, str) and sub else None
 
 
+def header(event: Mapping[str, Any], name: str) -> str:
+    """回傳請求標頭（名稱不分大小寫）；不存在時回傳空字串。"""
+    wanted = name.lower()
+    for key, value in (event.get("headers") or {}).items():
+        if isinstance(key, str) and key.lower() == wanted:
+            return value if isinstance(value, str) else ""
+    return ""
+
+
 def path_parameter(event: Mapping[str, Any], name: str) -> str:
     """回傳路徑參數；不存在時回傳空字串。"""
     value = (event.get("pathParameters") or {}).get(name)

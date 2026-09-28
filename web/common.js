@@ -144,6 +144,9 @@ function errorMessage(status, data) {
   return `伺服器發生錯誤（HTTP ${status}），請稍後再試。`;
 }
 
+/** 把 access token 交給 API 時使用的請求標頭；需與 API Lambda 一致。 */
+const ACCESS_TOKEN_HEADER = "X-Cognito-Access-Token";
+
 /**
  * 帶著 ID token 呼叫 API 並回傳 JSON 內容。
  *
@@ -151,19 +154,26 @@ function errorMessage(status, data) {
  * @param {string} method HTTP 方法。
  * @param {string} path API 路徑。
  * @param {object} [body] 請求內容。
+ * @param {{withAccessToken?: boolean}} [options] `withAccessToken` 為 true
+ *   時另外以 `X-Cognito-Access-Token` 標頭帶入 access token。
  * @returns {Promise<any>}
  */
-async function callApi(method, path, body) {
-  const send = async () =>
-    fetch(path, {
+async function callApi(method, path, body, options = {}) {
+  const send = async () => {
+    const headers = {
+      "Content-Type": "application/json",
+      Authorization: await auth.idToken(),
+    };
+    if (options.withAccessToken) {
+      headers[ACCESS_TOKEN_HEADER] = await auth.accessToken();
+    }
+    return fetch(path, {
       method,
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: await auth.idToken(),
-      },
+      headers,
       body: body === undefined ? undefined : JSON.stringify(body),
       cache: "no-store",
     });
+  };
   let response;
   try {
     response = await send();

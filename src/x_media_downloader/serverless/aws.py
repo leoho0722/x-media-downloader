@@ -18,6 +18,7 @@ from x_media_downloader.serverless.invitations import (
     InvitationService,
 )
 from x_media_downloader.serverless.jobs import JobRepository
+from x_media_downloader.serverless.passkeys import PasskeyDirectory
 from x_media_downloader.serverless.usage import EmailBudget, UsageRepository
 from x_media_downloader.serverless.users import UserDirectory
 
@@ -120,6 +121,12 @@ def cognito_client() -> Any:
 
 
 @cache
+def passkey_directory() -> PasskeyDirectory:
+    """回傳以使用者 access token 查詢 passkey 的元件。"""
+    return PasskeyDirectory(cognito_client())
+
+
+@cache
 def web_url() -> str:
     """從 SSM Parameter Store 讀取 Web 網址（寫在邀請信中）。"""
     name = settings().web_url_parameter
@@ -169,6 +176,7 @@ def reset() -> None:
         bearer_token_store,
         ssm_client,
         cognito_client,
+        passkey_directory,
         web_url,
         archive_store,
         lambda_client,
