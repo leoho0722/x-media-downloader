@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-在這個 repository 工作時的指引。給使用者看的說明在 `README.md`；部署文件在 `docs/`：`DEPLOY.md`（總覽與選擇）、`deploy-local.md`（本地部署）、`deploy-github-actions.md`（GitHub Actions 自動部署）。
+在這個 repository 工作時的指引。給使用者看的說明在 `README.md`；部署文件在 `docs/`：`DEPLOY.md`（總覽與選擇）、`deploy-local.md`（本地部署）、`deploy-github-actions.md`（GitHub Actions 自動部署）。各版本的變更紀錄在 `docs/change-logs/CHANGELOG.md`（給開發者），Release 說明在 `docs/release-notes/release-v<版本>.md`（給一般使用者，不寫技術細節）。
 
 ## 專案概要
 
