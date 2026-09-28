@@ -13,6 +13,7 @@ from x_media_downloader.serverless.invitations import (
 from x_media_downloader.serverless.usage import EmailBudget, UsageRepository
 
 from .conftest import (
+    ORIGIN_HEADERS,
     OTHER_USER,
     TOKEN_PARAMETER,
     USER,
@@ -40,6 +41,7 @@ def _event(
     return {
         "httpMethod": method,
         "resource": resource,
+        "headers": ORIGIN_HEADERS,
         "pathParameters": {"user_id": user_id} if user_id else None,
         "body": None if body is None else json.dumps(body),
         "requestContext": {"authorizer": {"claims": claims}},
@@ -75,6 +77,7 @@ def _action(
     [
         ("GET", "/api/admin/invitations"),
         ("POST", "/api/admin/invitations"),
+        ("POST", "/api/admin/invitations/reject"),
         ("GET", "/api/admin/users"),
         ("POST", "/api/admin/users/{user_id}/actions"),
         ("GET", "/api/admin/usage"),
@@ -208,6 +211,96 @@ def test_create_invitations_rejects_invalid_requests(
     assert status == 400
     assert response["message"] == message
     assert inviter.invited == []
+
+
+# ── 使用者的申請 ──────────────────────────────────────────
+
+
+def _request(dependencies: ApiDependencies, email: str) -> None:
+    """以使用者身分申請邀請。"""
+    dependencies.invitation_requests.submit(email, client_ip="198.51.100.7")
+
+
+def test_list_invitations_includes_requests(
+    dependencies: ApiDependencies,
+) -> None:
+    _request(dependencies, "new@example.com")
+
+    status, response = _call(dependencies, "GET", "/api/admin/invitations")
+
+    assert status == 200
+    [request] = response["invitations"]
+    assert request["email"] == "new@example.com"
+    assert request["status"] == "requested"
+    assert request["invited_by"] == ""
+
+
+def test_approve_request(
+    dependencies: ApiDependencies, inviter: FakeInviter
+) -> None:
+    _request(dependencies, "new@example.com")
+
+    status, response = _call(
+        dependencies,
+        "POST",
+        "/api/admin/invitations",
+        {"emails": ["new@example.com"]},
+    )
+
+    assert status == 200
+    assert inviter.invited == ["new@example.com"]
+    [invitation] = response["invitations"]
+    assert invitation["status"] == "sent"
+    assert invitation["invited_by"] == "admin@example.com"
+
+
+def test_reject_requests(
+    dependencies: ApiDependencies, inviter: FakeInviter
+) -> None:
+    _request(dependencies, "new@example.com")
+    _request(dependencies, "other@example.com")
+
+    status, response = _call(
+        dependencies,
+        "POST",
+        "/api/admin/invitations/reject",
+        {"emails": ["New@Example.com", "unknown@example.com"]},
+    )
+
+    assert status == 200
+    [rejected] = response["invitations"]
+    assert rejected["email"] == "new@example.com"
+    assert rejected["status"] == "rejected"
+    assert rejected["invited_by"] == "admin@example.com"
+    assert inviter.invited == []
+    _, listing = _call(dependencies, "GET", "/api/admin/invitations")
+    statuses = {i["email"]: i["status"] for i in listing["invitations"]}
+    assert statuses == {
+        "new@example.com": "rejected",
+        "other@example.com": "requested",
+    }
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ({}, "請提供至少一個電子郵件（emails）"),
+        ({"emails": ["not-an-email"]}, "不是有效的電子郵件：not-an-email"),
+        (
+            {"emails": [f"u{i}@example.com" for i in range(11)]},
+            "每次最多拒絕 10 位",
+        ),
+    ],
+)
+def test_reject_requests_validates_emails(
+    dependencies: ApiDependencies, body: dict[str, Any], message: str
+) -> None:
+    status, response = _call(
+        dependencies, "POST", "/api/admin/invitations/reject", body
+    )
+
+    assert status == 400
+    assert response["message"] == message
 
 
 def test_list_invitations(

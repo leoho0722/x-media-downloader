@@ -31,13 +31,14 @@
 | DynamoDB（3 個資料表） | 下載工作、每日用量、邀請 |
 | S3（檔案 bucket） | 媒體清單 JSON 與 zip，依保留天數自動刪除 |
 | SSM 參數 | Web 網址（stack 自動建立）；X API Bearer Token（部署時不會建立，依指南設定） |
+| Secrets Manager | CloudFront 轉送 API 請求時附加的驗證值（stack 自動產生，不需要管理；API 只接受帶有這個值的請求） |
 
 GitHub Actions 自動部署另外會建立 stack `xmd-github-cd`（GitHub OIDC provider、部署角色、CloudFormation 執行角色與建置產物 bucket）；本地部署則由 SAM CLI 自動建立存放建置產物的 stack `aws-sam-cli-managed-default`。
 
 兩種方式共通的做法：
 
 - **X API 憑證**：部署的服務使用 X Developer Console 中 **Prod** App 的 Bearer Token，加密存放在 SSM Parameter Store，不會放進 GitHub、程式碼或 Lambda 環境變數；本機以 CLI 測試時使用 Dev App（見 [README](../README.md#第一版cli)）。
-- **使用者**：採邀請制。第一位管理員以腳本建立，之後在 Web 的「管理後台 → 邀請管理」邀請其他人。
+- **使用者**：採邀請制。第一位管理員以腳本建立，之後在 Web 的「管理後台 → 邀請管理」邀請其他人；使用者也可以在登入畫面申請，由管理員核准後寄出邀請信。
 - **部署參數**：`template.yaml` 的參數（每日工作上限、寄信額度等）見 [README 的參數表](../README.md#部署參數)。覆寫時只會改列出的參數，沒有列出的參數沿用上一次部署的值。
 
 ## 從本地部署改用 GitHub Actions
@@ -80,6 +81,7 @@ GitHub Actions 自動部署另外會建立 stack `xmd-github-cd`（GitHub OIDC p
 - **Cognito**：Essentials 方案依每月活躍使用者（MAU）計費。
 - **Lambda、API Gateway、DynamoDB（隨需）**：依請求數與執行時間計費，少量使用時費用很低。
 - **S3 與 CloudFront**：依儲存量與傳輸量計費；媒體清單與 zip 依保留天數自動刪除。
+- **Secrets Manager**：1 個 secret（CloudFront 的來源驗證值），每月約 0.40 美元；API Lambda 每個執行環境只讀取一次。
 - **CloudWatch Logs**：依 log 寫入量與保存量計費。
 - **X API**：依 X 的方案另外計費，與 AWS 無關。
 

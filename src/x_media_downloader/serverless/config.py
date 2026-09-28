@@ -48,6 +48,18 @@ class ServerlessSettings(Settings):
     隔天寄送。
     """
 
+    invitation_requests_per_ip_per_hour: int = Field(default=3, ge=1)
+    """同一個 IP 每小時可以申請邀請的次數。
+
+    環境變數為 ``XMD_INVITATION_REQUESTS_PER_IP_PER_HOUR``。
+    """
+
+    invitation_request_daily_limit: int = Field(default=20, ge=1)
+    """整個服務每天可以接受的邀請申請數量。
+
+    環境變數為 ``XMD_INVITATION_REQUEST_DAILY_LIMIT``。
+    """
+
     user_pool_id: str | None = None
     """Cognito User Pool ID（``XMD_USER_POOL_ID``）。
 
@@ -64,6 +76,13 @@ class ServerlessSettings(Settings):
     """存放 Prod App Bearer Token 的 SSM 參數名稱。
 
     環境變數為 ``XMD_X_API_BEARER_TOKEN_PARAMETER``。
+    """
+
+    origin_verify_secret_id: str | None = None
+    """CloudFront 附加的來源驗證值存在哪個 Secrets Manager secret。
+
+    環境變數為 ``XMD_ORIGIN_VERIFY_SECRET_ID``（secret 的 ARN）；只有 API
+    Lambda 需要此設定，見 :mod:`origin`。
     """
 
     worker_function: str | None = None

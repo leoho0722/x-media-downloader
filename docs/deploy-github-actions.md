@@ -181,7 +181,7 @@ scripts/bootstrap-cd.sh "$AWS_REGION"
 | --- | --- |
 | GitHub OIDC provider | 讓 GitHub Actions 以 OIDC token 換取暫時的 AWS 憑證。一個帳號只能有一個，腳本偵測到帳號已經有時會沿用；刪除 bootstrap stack 時會保留。 |
 | GitHub Actions 部署角色 | 只有 `leoho0722/x-media-downloader` 在 `production` Environment 執行的 job 能取得（以 repository 與 owner 的數字 ID 比對，見下方補充）。只能部署 `x-media-downloader` stack、上傳建置產物、同步網頁 bucket 與清除 CloudFront 快取。 |
-| CloudFormation 執行角色 | 只有 CloudFormation 能取得，用來建立 `template.yaml` 中的資源；IAM、Lambda、DynamoDB、S3 等權限限縮在這個 stack 建立的資源名稱。 |
+| CloudFormation 執行角色 | 只有 CloudFormation 能取得，用來建立 `template.yaml` 中的資源；IAM、Lambda、DynamoDB、S3、Secrets Manager 等權限限縮在這個 stack 建立的資源名稱。 |
 | SAM 建置產物 bucket | 存放每次部署上傳的 Lambda 套件，30 天後自動刪除。 |
 
 執行成功後，最後會印出類似下面的內容，**請保留這些值**，第 7 節會用到：
@@ -325,6 +325,8 @@ AuthDomainPrefix=my-xmd DailyJobLimit=30 EmailDailyLimit=40
 
 之後的使用者請在「管理後台 → 邀請管理 → 新增邀請」邀請。每天可寄出的信件數量有上限（預設 50 封），超過時邀請會自動排到隔天寄出。
 
+使用者也可以在 Web 的登入畫面按「申請邀請」自行申請。申請會以「待核准」列在「管理後台 → 邀請管理」，按「核准」才會寄出邀請信，按「拒絕」則不寄信。同一個 IP 每小時最多申請 3 次、每天最多接受 20 件申請，可用部署參數 `InvitationRequestsPerIpPerHour`、`InvitationRequestDailyLimit` 調整（見 [README 的參數表](../README.md#部署參數)）。
+
 ---
 
 ## 12. 設定 X API Bearer Token
@@ -464,8 +466,10 @@ aws cloudformation describe-stack-events \
 | 下載工作失敗，訊息含 `HTTP 429` | 超過 X API 方案的速率或用量限制，稍後再試或調整方案。 |
 | 部分檔案「無法下載」 | 推文在建立工作後被刪除或設為不公開，其餘檔案仍會打包。 |
 | 查詢工作時出現「媒體清單已過期」 | 超過保留天數（`ArchiveRetentionDays`，預設 1 天），請重新建立下載工作。 |
-| 收不到邀請信 | 檢查垃圾郵件；到「管理後台 → 邀請管理」確認是否因每日寄信額度用完而排程到隔天。 |
+| 收不到邀請信 | 檢查垃圾郵件；到「管理後台 → 邀請管理」確認是否因每日寄信額度用完而排程到隔天。自己在登入畫面申請的，要等管理員核准後才會寄出。 |
+| 申請邀請時出現「申請次數太多」或「今天的申請名額已滿」 | 同一個 IP 每小時與整個服務每天的申請數量有上限（`InvitationRequestsPerIpPerHour`、`InvitationRequestDailyLimit`）。稍後再試，或由管理員直接邀請。 |
 | 無法新增 Passkey | Passkey 綁定在 Cognito 的登入網域；請使用支援 Passkey 的瀏覽器與裝置，並從 Web 介面的「新增 Passkey」進入。 |
+| 操作時出現「請透過網站使用這個服務」（HTTP 403） | API 只接受經由 CloudFront 轉送的請求。剛部署完、CloudFront 還在更新時（約數分鐘）也會出現，稍後重新整理即可；直接呼叫 API Gateway 的網址（`ApiUrl`）會被拒絕，請改用 Web 網址的 `/api`。 |
 
 ---
 

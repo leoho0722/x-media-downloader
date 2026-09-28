@@ -96,6 +96,30 @@ def header(event: Mapping[str, Any], name: str) -> str:
     return ""
 
 
+def client_ip(event: Mapping[str, Any]) -> str:
+    """回傳使用者的 IP。
+
+    請求經 CloudFront 轉送到 API Gateway 時，``sourceIp`` 是 CloudFront 的 IP；
+    CloudFront 把使用者的 IP 附加在 ``X-Forwarded-For`` 的最後，API Gateway
+    再附加 CloudFront 的 IP。因此去掉最後一個與 ``sourceIp`` 相同的項目後，
+    取最後一個。使用者自己送的 ``X-Forwarded-For`` 只會出現在前面。
+
+    直接呼叫 API Gateway（不經 CloudFront）時，前面的項目可由呼叫者任意
+    指定；這類請求在確認來源時就會被拒絕（見 :mod:`origin`）。
+    """
+    identity = (event.get("requestContext") or {}).get("identity") or {}
+    source = identity.get("sourceIp")
+    source = source if isinstance(source, str) else ""
+    forwarded = [
+        part.strip()
+        for part in header(event, "X-Forwarded-For").split(",")
+        if part.strip()
+    ]
+    if forwarded and forwarded[-1] == source:
+        forwarded.pop()
+    return forwarded[-1] if forwarded else source
+
+
 def path_parameter(event: Mapping[str, Any], name: str) -> str:
     """回傳路徑參數；不存在時回傳空字串。"""
     value = (event.get("pathParameters") or {}).get(name)

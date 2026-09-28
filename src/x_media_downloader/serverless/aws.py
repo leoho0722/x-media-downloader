@@ -12,12 +12,22 @@ from x_media_downloader.logger import configure_logging
 from x_media_downloader.serverless.archive import ArchiveStore
 from x_media_downloader.serverless.config import ServerlessSettings
 from x_media_downloader.serverless.credentials import BearerTokenStore
+from x_media_downloader.serverless.invitation_requests import (
+    CognitoAccounts,
+    InvitationRequestService,
+    RequestLimiter,
+    RequestLimits,
+)
 from x_media_downloader.serverless.invitations import (
     CognitoInviter,
     InvitationRepository,
     InvitationService,
 )
 from x_media_downloader.serverless.jobs import JobRepository
+from x_media_downloader.serverless.origin import (
+    OriginVerifier,
+    load_origin_verifier,
+)
 from x_media_downloader.serverless.passkeys import PasskeyDirectory
 from x_media_downloader.serverless.usage import EmailBudget, UsageRepository
 from x_media_downloader.serverless.users import UserDirectory
@@ -90,6 +100,27 @@ def invitation_service() -> InvitationService:
 
 
 @cache
+def invitation_request_service() -> InvitationRequestService:
+    """回傳接受使用者申請邀請的服務（不需要登入的 API）。"""
+    config = settings()
+    if not config.user_pool_id:
+        raise RuntimeError("未設定 XMD_USER_POOL_ID")
+    dynamodb = boto3.resource("dynamodb")
+    return InvitationRequestService(
+        InvitationRepository(dynamodb.Table(config.invitations_table)),
+        CognitoAccounts(cognito_client(), config.user_pool_id),
+        RequestLimiter(
+            dynamodb.Table(config.usage_table),
+            RequestLimits(
+                per_ip_per_hour=config.invitation_requests_per_ip_per_hour,
+                daily=config.invitation_request_daily_limit,
+            ),
+            timezone=ZoneInfo(config.quota_timezone),
+        ),
+    )
+
+
+@cache
 def user_directory() -> UserDirectory:
     """回傳 Cognito 使用者目錄（管理後台）。"""
     config = settings()
@@ -124,6 +155,24 @@ def cognito_client() -> Any:
 def passkey_directory() -> PasskeyDirectory:
     """回傳以使用者 access token 查詢 Passkey 的元件。"""
     return PasskeyDirectory(cognito_client())
+
+
+@cache
+def secrets_client() -> Any:
+    """回傳 Secrets Manager client。"""
+    return boto3.client("secretsmanager")
+
+
+@cache
+def origin_verifier() -> OriginVerifier:
+    """回傳確認請求經由 CloudFront 轉送的元件。
+
+    驗證值從 Secrets Manager 讀取一次，之後由同一個執行環境沿用。
+    """
+    secret_id = settings().origin_verify_secret_id
+    if not secret_id:
+        raise RuntimeError("未設定 XMD_ORIGIN_VERIFY_SECRET_ID")
+    return load_origin_verifier(secrets_client(), secret_id)
 
 
 @cache
@@ -172,11 +221,14 @@ def reset() -> None:
         usage_repository,
         email_budget,
         invitation_service,
+        invitation_request_service,
         user_directory,
         bearer_token_store,
         ssm_client,
         cognito_client,
         passkey_directory,
+        secrets_client,
+        origin_verifier,
         web_url,
         archive_store,
         lambda_client,

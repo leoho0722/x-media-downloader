@@ -1,10 +1,13 @@
 """CloudFormation 範本的測試：cfn-lint 抓不到、部署時才出錯的設定。"""
 
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
+
+from x_media_downloader.serverless.origin import ORIGIN_VERIFY_HEADER
 
 ROOT = Path(__file__).resolve().parents[1]
 """repository 的根目錄。"""
@@ -190,3 +193,128 @@ def test_passkey_route_requires_login(resources: dict[str, Any]) -> None:
     # 沒有自己的 Auth 設定，套用 API 預設的 Cognito authorizer。
     assert "Auth" not in event
     assert auth["DefaultAuthorizer"] == "CognitoAuthorizer"
+
+
+def test_only_invitation_requests_skip_login(
+    resources: dict[str, Any],
+) -> None:
+    events = resources["ApiFunction"]["Properties"]["Events"]
+    public = {
+        (event["Properties"]["Path"], event["Properties"]["Method"])
+        for event in events.values()
+        if "Auth" in event["Properties"]
+    }
+
+    assert public == {("/api/invitation-requests", "post")}
+    [event] = [
+        event["Properties"]
+        for event in events.values()
+        if event["Properties"]["Path"] == "/api/invitation-requests"
+    ]
+    assert event["Auth"] == {"Authorizer": "NONE"}
+
+
+def test_invitation_request_limits_reach_api_function(
+    resources: dict[str, Any],
+) -> None:
+    variables = resources["ApiFunction"]["Properties"]["Environment"][
+        "Variables"
+    ]
+
+    assert variables["XMD_INVITATION_REQUESTS_PER_IP_PER_HOUR"] == {
+        "Ref": "InvitationRequestsPerIpPerHour"
+    }
+    assert variables["XMD_INVITATION_REQUEST_DAILY_LIMIT"] == {
+        "Ref": "InvitationRequestDailyLimit"
+    }
+
+
+def test_cloudfront_adds_origin_verify_header(
+    resources: dict[str, Any],
+) -> None:
+    config = resources["Distribution"]["Properties"]["DistributionConfig"]
+    [origin] = [o for o in config["Origins"] if o["Id"] == "api"]
+    secret = resources["OriginVerifySecret"]["Properties"]
+
+    # 值在部署時產生，只以 dynamic reference 交給 CloudFront。
+    assert origin["OriginCustomHeaders"] == [
+        {
+            "HeaderName": ORIGIN_VERIFY_HEADER,
+            "HeaderValue": {
+                "Sub": "{{resolve:secretsmanager:${OriginVerifySecret}"
+                ":SecretString}}"
+            },
+        }
+    ]
+    assert "SecretString" not in secret
+    assert secret["GenerateSecretString"]["PasswordLength"] >= 32
+    assert secret["GenerateSecretString"]["ExcludePunctuation"] is True
+
+
+def test_api_function_reads_origin_secret_at_runtime(
+    resources: dict[str, Any],
+) -> None:
+    properties = resources["ApiFunction"]["Properties"]
+    variables = properties["Environment"]["Variables"]
+
+    # 環境變數只有 secret 的 ARN，驗證值由 Lambda 從 Secrets Manager 讀取。
+    assert variables["XMD_ORIGIN_VERIFY_SECRET_ID"] == {
+        "Ref": "OriginVerifySecret"
+    }
+    assert {
+        "AWSSecretsManagerGetSecretValuePolicy": {
+            "SecretArn": {"Ref": "OriginVerifySecret"}
+        }
+    } in properties["Policies"]
+
+
+def test_cd_execution_role_can_manage_origin_secret(
+    resources: dict[str, Any], bootstrap: dict[str, Any]
+) -> None:
+    parameters = PSEUDO_PARAMETERS | {
+        name: spec["Default"] for name, spec in bootstrap["Parameters"].items()
+    }
+    name = _render(
+        resources["OriginVerifySecret"]["Properties"]["Name"],
+        parameters | {"AWS::StackName": parameters["AppStackName"]},
+    )
+    # Secrets Manager 在名稱後面加上「-」與 6 個亂數字元作為 ARN。
+    arn = (
+        "arn:aws:secretsmanager:ap-northeast-1:232756931323:secret:"
+        f"{name}-AbC123"
+    )
+    role = bootstrap["Resources"]["CloudFormationExecutionRole"]
+    statements = [
+        statement
+        for policy in role["Properties"]["Policies"]
+        for statement in policy["PolicyDocument"]["Statement"]
+    ]
+
+    def allowed(action: str, resource: str) -> bool:
+        """執行角色是否可以對 ``resource`` 執行 ``action``。"""
+        for statement in statements:
+            actions, patterns = statement["Action"], statement["Resource"]
+            if isinstance(actions, str):
+                actions = [actions]
+            if not isinstance(patterns, list):
+                patterns = [patterns]
+            if any(fnmatchcase(action, a) for a in actions) and any(
+                fnmatchcase(resource, _render(p, parameters)) for p in patterns
+            ):
+                return True
+        return False
+
+    # 建立、更新、刪除 secret，以及解析 {{resolve:secretsmanager:...}}。
+    for action in (
+        "secretsmanager:CreateSecret",
+        "secretsmanager:DescribeSecret",
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:UpdateSecret",
+        "secretsmanager:DeleteSecret",
+        "secretsmanager:TagResource",
+    ):
+        assert allowed(action, arn), action
+    assert allowed("secretsmanager:GetRandomPassword", "*")
+    # 不能讀取其他 secret。
+    other = arn.replace(name, "someone-else/secret")
+    assert not allowed("secretsmanager:GetSecretValue", other)

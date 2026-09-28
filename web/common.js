@@ -191,6 +191,37 @@ async function callApi(method, path, body, options = {}) {
     auth.clear();
     throw new AuthError("登入已過期，請重新登入。", { expired: true });
   }
+  return readResponse(response);
+}
+
+/**
+ * 呼叫不需要登入的 API（例如申請邀請）並回傳 JSON 內容；不帶任何 token。
+ * @param {string} method HTTP 方法。
+ * @param {string} path API 路徑。
+ * @param {object} body 請求內容。
+ * @returns {Promise<any>}
+ */
+async function callPublicApi(method, path, body) {
+  let response;
+  try {
+    response = await fetch(path, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      cache: "no-store",
+    });
+  } catch {
+    throw new ApiError(0, "無法連線到伺服器，請檢查網路後再試一次。");
+  }
+  return readResponse(response);
+}
+
+/**
+ * 讀取 API 回應的 JSON 內容；狀態碼不是 2xx 時拋出 `ApiError`。
+ * @param {Response} response API 回應。
+ * @returns {Promise<any>}
+ */
+async function readResponse(response) {
   let data = null;
   try {
     data = await response.json();
@@ -355,6 +386,17 @@ function renderAppBar({ title = "X 媒體下載器", actions = [], signedIn = fa
     );
   }
   const bar = LK.AppBar({ title, class: "page-bar", actions: items });
+  if (auth?.version) {
+    // 版本號接在標題右側，以較小、較淡的字顯示。
+    bar.querySelector(".lk-appbar__title").append(
+      " ",
+      LK.h("span", {
+        id: "app-version",
+        class: "app-version caption tabular",
+        text: `v${auth.version}`,
+      }),
+    );
+  }
   shell.appBar.replaceWith(bar);
   shell.appBar = bar;
 }

@@ -205,6 +205,17 @@ Resources:
                 Effect: Allow
                 Action: ssm:DescribeParameters
                 Resource: "*"
+              # CloudFront 轉送 API 請求時附加的驗證值（<stack>/origin-verify）；
+              # CloudFormation 也以這個角色解析 {{resolve:secretsmanager:...}}。
+              - Sid: OriginVerifySecret
+                Effect: Allow
+                Action: secretsmanager:*
+                Resource: !Sub "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AppStackName}/*"
+              # 以 GenerateSecretString 產生值；這個動作沒有資源 ARN。
+              - Sid: GenerateSecretValue
+                Effect: Allow
+                Action: secretsmanager:GetRandomPassword
+                Resource: "*"
               - Sid: ScheduleRule
                 Effect: Allow
                 Action: events:*

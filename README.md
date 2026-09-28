@@ -7,7 +7,7 @@
 - Provider 架構：推文來源與下載流程解耦，方便日後擴充
 - **第一版：CLI**（`xmd`）
 - **第二版：AWS Lambda（Serverless）+ Web 介面**，先把推文的媒體網址存成 JSON 清單並在 Gallery 顯示，使用者挑選後才下載、打包成 zip 並提供限時下載連結
-- Web 介面採用 **LeoKit Design System**，以 **Cognito 邀請制登入**（密碼或 Passkey），每人每日有下載工作上限
+- Web 介面採用 **LeoKit Design System**，以 **Cognito 邀請制登入**（密碼或 Passkey），每人每日有下載工作上限；還沒有帳號的人可以在登入畫面**申請邀請**，由管理員核准
 - 管理員有獨立的**管理後台**：邀請使用者（寄信額度用完時自動排到隔天寄送）、管理帳號、查看用量、更換 X API Bearer Token
 - **XMDLogger**：以正體中文輸出 log，terminal 為易讀文字、CloudWatch 為可查詢的 JSON
 
@@ -165,7 +165,7 @@ flowchart LR
     Browser["瀏覽器<br/>web/"] -->|"登入（Code + PKCE）"| Cognito["Cognito<br/>managed login<br/>密碼／Passkey"]
     Browser -->|HTTPS| CF["CloudFront"]
     CF -->|"/*"| WebBucket[("S3<br/>靜態網頁")]
-    CF -->|"/api/*（ID token）"| APIGW["API Gateway REST API<br/>Cognito authorizer"]
+    CF -->|"/api/*（ID token、來源驗證標頭）"| APIGW["API Gateway REST API<br/>Cognito authorizer"]
     APIGW -.->|驗證 token| Cognito
     APIGW --> ApiFn["API Lambda"]
     ApiFn -->|每人每日配額| Usage[("DynamoDB<br/>每日用量（TTL）")]
@@ -181,6 +181,7 @@ flowchart LR
     ApiFn -->|"邀請（管理後台）"| Invites[("DynamoDB<br/>邀請（TTL）")]
     ApiFn -->|"建立帳號、管理使用者"| Cognito
     ApiFn -.->|"更換 Bearer Token（管理後台）"| SSM
+    ApiFn -.->|"來源驗證值"| Secrets["Secrets Manager"]
     Cognito -->|寄信前| MessageFn["自訂訊息 Lambda<br/>附網址的邀請信"]
     MessageFn -->|記錄寄信數量| Usage
     Schedule["EventBridge<br/>每小時"] --> SenderFn["排程寄送 Lambda"]
@@ -203,12 +204,19 @@ flowchart LR
 3. Cognito 內建的寄信功能每個 AWS 帳號每天最多 50 封。寄信前先確認今天的額度，**額度用完時把其餘的邀請排到隔天（台灣時間零點）之後寄送**；排程 Lambda 每小時執行一次，依邀請的先後順序寄出到期的邀請，額度再次用完時其餘的繼續排程。
 4. Cognito 的額度何時重置沒有公開說明；若本地計數還有額度、Cognito 卻回報已用完，會在一小時後重試，直到寄出為止。
 
+使用者申請邀請：
+
+1. 還沒有帳號的人在登入畫面按「申請邀請」，輸入電子郵件後送出 `POST /api/invitation-requests`（唯一不需要登入的 API）。
+2. API Lambda 把申請以「待核准」存進邀請資料表；已有帳號、已經申請過或已有邀請紀錄的電子郵件不會重複建立。**回應一律相同**，不透露電子郵件是否已有帳號。
+3. 防濫用：同一個 IP 每小時最多申請 3 次、整個服務每天最多接受 20 件新申請（`InvitationRequestsPerIpPerHour`、`InvitationRequestDailyLimit`），超過時回應 `429`。IP 只以雜湊值計數，2 小時後刪除。
+4. 管理員在「邀請管理」按「核准」時，照上面管理員邀請的流程寄出邀請信（寄信額度用完時排到隔天）；按「拒絕」則不寄信，拒絕的紀錄保留 30 天，這段期間同一個電子郵件再申請不會列出。
+
 | 項目 | 設計 |
 | --- | --- |
 | 部署 | AWS SAM（`template.yaml`），以 Makefile + uv 依 `uv.lock` 建置 |
 | Lambda | Python 3.14、arm64（Graviton） |
-| 登入 | Cognito User Pool（Essentials 方案）邀請制：只有管理員能建立帳號；以密碼或 Passkey 登入，最長維持 30 天 |
-| 管理後台 | `admins` 群組的使用者可以使用：邀請管理（一次最多 10 位，寄信額度用完時排到隔天自動寄送）、使用者管理、用量總覽、憑證管理 |
+| 登入 | Cognito User Pool（Essentials 方案）邀請制：只有管理員能建立帳號（使用者可以申請，由管理員核准）；以密碼或 Passkey 登入，最長維持 30 天 |
+| 管理後台 | `admins` 群組的使用者可以使用：邀請管理（一次最多 10 位，寄信額度用完時排到隔天自動寄送；核准或拒絕使用者的申請）、使用者管理、用量總覽、憑證管理 |
 | 用量限制 | 每人每日 20 個下載工作（`Asia/Taipei` 零點重置，超過回應 `429`）；整個 API 另有每秒 5 次、瞬間 10 次的流量上限 |
 | 單次上限 | 每個工作最多 20 則推文 |
 | 保留期限 | 媒體清單、zip 檔與工作紀錄保留 1 天；zip 下載連結有效 1 小時（每次查詢會重新簽發） |
@@ -224,7 +232,7 @@ flowchart LR
 
 兩者的比較、部署了哪些 AWS 資源，以及從本地部署改用 GitHub Actions 的方式，見 **[docs/DEPLOY.md](docs/DEPLOY.md)**。
 
-部署完成後，第一位管理員以 `scripts/invite-user.sh`（邀請自己）與 `scripts/add-admin.sh`（加入 `admins` 群組）建立。之後在管理後台的「邀請管理」邀請使用者即可：邀請信會附上臨時密碼與登入網址，使用者首次登入時設定新密碼，之後可以按「新增 Passkey」，改用 Face ID、Touch ID 等方式登入。臨時密碼 7 天內有效，過期時在邀請清單按「重新寄送」。
+部署完成後，第一位管理員以 `scripts/invite-user.sh`（邀請自己）與 `scripts/add-admin.sh`（加入 `admins` 群組）建立。之後在管理後台的「邀請管理」邀請使用者，或核准使用者在登入畫面送出的申請：邀請信會附上臨時密碼與登入網址，使用者首次登入時設定新密碼，之後可以按「新增 Passkey」，改用 Face ID、Touch ID 等方式登入。臨時密碼 7 天內有效，過期時在邀請清單按「重新寄送」。
 
 Cognito 登入頁使用前綴網域 `xmd-<帳號 ID>.auth.<區域>.amazoncognito.com`；同一個帳號與區域要部署第二份 stack 時，請以 `AuthDomainPrefix` 指定其他前綴。
 
@@ -240,6 +248,8 @@ Cognito 登入頁使用前綴網域 `xmd-<帳號 ID>.auth.<區域>.amazoncognito
 | `DailyJobLimit` | `20` | 每位使用者每天可建立的下載工作數量 |
 | `QuotaTimezone` | `Asia/Taipei` | 每日配額與寄信額度的時區，每天零點重置 |
 | `EmailDailyLimit` | `50` | Cognito 每天可以寄出的信件數量；調低可保留額度給忘記密碼等信件 |
+| `InvitationRequestsPerIpPerHour` | `3` | 同一個 IP 每小時可以在登入畫面申請邀請的次數 |
+| `InvitationRequestDailyLimit` | `20` | 整個服務每天可以接受的邀請申請數量 |
 | `ApiRateLimit` / `ApiBurstLimit` | `5` / `10` | 整個 API 的每秒請求數與瞬間請求數上限（所有使用者共用） |
 | `MaxTweetsPerJob` | `20` | 每個工作最多推文數 |
 | `ArchiveRetentionDays` | `1` | 媒體清單、zip 檔與工作紀錄保留天數 |
@@ -256,7 +266,7 @@ GitHub Actions 以 **OIDC** 取得暫時的 AWS 憑證，GitHub 上不存放任�
 
 - **GitHub 的 OIDC provider**：帳號已經有時沿用。
 - **GitHub Actions 部署角色**：只有 `leoho0722/x-media-downloader` 在 `production` Environment 執行的 job 能取得。比對的是 GitHub OIDC token 的 `sub`，採用 GitHub 的 immutable 格式（名稱後面帶 owner 與 repository 的數字 ID：`repo:leoho0722@73574800/x-media-downloader@1390037948:environment:production`），名稱被別人重新註冊也無法冒用。只能對 `x-media-downloader` stack 建立與執行 change set、上傳建置產物、同步網頁 bucket 與清除 CloudFront 快取。
-- **CloudFormation 執行角色**：只有 CloudFormation 能取得，用來建立 `template.yaml` 的資源；IAM、Lambda、DynamoDB、S3、EventBridge、SSM 的權限限縮在這個 stack 建立的資源名稱。
+- **CloudFormation 執行角色**：只有 CloudFormation 能取得，用來建立 `template.yaml` 的資源；IAM、Lambda、DynamoDB、S3、EventBridge、SSM、Secrets Manager 的權限限縮在這個 stack 建立的資源名稱。
 - **SAM 建置產物 bucket**：30 天後自動刪除。
 
 注意：
@@ -287,7 +297,7 @@ GitHub Actions 以 **OIDC** 取得暫時的 AWS 憑證，GitHub 上不存放任�
 
 - 管理員（ID token 的 `cognito:groups` 含 `admins`）的頁首多一個「管理後台」；主頁與一般使用者看到的完全相同。一般使用者打開 `#admin` 仍然只會看到下載頁。
 - 版面：頁首標示「管理後台」並有「返回下載」；桌機是左側選單，手機改為內容上方的分頁。目前的功能記在網址，可以用瀏覽器的上一頁、重新整理後也停在同一個功能。
-- **邀請管理**：統計卡（今日寄信額度、已寄出、排程中、失敗）、依狀態篩選與依時間排序的表格；「新增邀請」開啟對話框。已寄出或失敗的邀請可以「重新寄送」。
+- **邀請管理**：統計卡（今日寄信額度、待核准、已寄出、排程中、失敗）、依狀態篩選與依時間排序的表格；「新增邀請」開啟對話框。使用者的申請標示為「待核准」，可以「核准」（寄出邀請）或「拒絕」（會先確認，不寄信通知）；已寄出或失敗的邀請可以「重新寄送」。
 - **使用者管理**：統計卡、依電子郵件搜尋、所有帳號的狀態與角色；可停用／啟用帳號、設為或取消管理員（會先確認）。不能停用自己或取消自己的管理員身分。
 - **用量總覽**：今天的下載工作總數、活躍使用者、寄信額度，以及每位使用者的用量與使用比例。
 - **憑證管理**：
@@ -297,7 +307,9 @@ GitHub Actions 以 **OIDC** 取得暫時的 AWS 憑證，GitHub 上不存放任�
 - 是否為管理員由 API 依驗證過的 token 判斷，前端只用來決定是否顯示。
 - 因為 token 存在 `localStorage`，頁面以 Content-Security-Policy 限制只能載入本站的程式與樣式，並只允許連線到本站與 Cognito；圖片另外允許 Gallery 縮圖所在的 `pbs.twimg.com`。
 
-`web/config.json` 由部署腳本產生、不進版控，格式見 `web/config.example.json`。
+`web/config.json` 由部署腳本產生、不進版控，格式見 `web/config.example.json`。其中的 `version` 取自 `pyproject.toml`（`uv version --short`），顯示在頁首標題右側；沒有或格式不正確時不顯示。
+
+登入畫面（`app.js`）另有「申請邀請」：輸入電子郵件後不帶任何 token 送出，成功時在畫面上方顯示「已送出申請」；超過申請次數或當天名額已滿時在對話框中提示。
 
 LeoKit 的 npm 套件放在需要認證的 GitHub Packages，因此改從公開 repo 的 tag 建置後放進 repo。要更新版本時執行：
 
@@ -307,7 +319,11 @@ scripts/update-leokit.sh v0.2.0   # 省略參數則重新建置 VERSION 記錄�
 
 ### API
 
-所有請求都需要在 `Authorization` 標頭帶上 Cognito 的 ID token；未登入或 token 無效回應 `401`，超過流量上限回應 `429`。
+API 只接受經由 CloudFront（Web 網址的 `/api`）轉送的請求：CloudFront 轉送時附加 `X-Origin-Verify` 標頭，值是第一次部署時由 Secrets Manager 產生的亂數（`OriginVerifySecret`），API Lambda 在處理任何路由之前比對，不符時回應 `403`（`{"message": "請透過網站使用這個服務"}`）。因此知道 API Gateway 的網址（stack 輸出值 `ApiUrl`）也無法直接呼叫。
+
+除了 `POST /api/invitation-requests`，所有請求都需要在 `Authorization` 標頭帶上 Cognito 的 ID token；未登入或 token 無效回應 `401`，超過流量上限回應 `429`。
+
+`POST /api/invitation-requests`（**不需要登入**）：申請邀請，body 為 `{"email": "someone@example.com"}`，回應 `202` 與固定的訊息（`{"message": "已收到申請。…"}`），不透露電子郵件是否已有帳號或已經申請過。電子郵件格式不正確回應 `400`；同一個 IP 這個小時的申請次數已滿，或今天的申請名額已滿時回應 `429`。IP 取自 CloudFront 附加在 `X-Forwarded-For` 的值；請求一定經過 CloudFront（見上方），使用者無法偽造。
 
 `POST /api/jobs`：建立下載工作，回應 `202`，內容為工作狀態（同下方 `GET`）加上今天的配額 `quota`。body 的 `urls` 與 CLI 的 `urls.json` 相同（`urls.json` 可以直接當成 body），`include_quoted` 選填、預設 `false`；`urls` 可以放多則推文，一次請求建立一個工作、只扣 1 個每日配額，去除重複後最多 20 則。今天的工作數已達上限時回應 `429`：
 
@@ -331,14 +347,15 @@ scripts/update-leokit.sh v0.2.0   # 省略參數則重新建置 VERSION 記錄�
 | 方法與路徑 | 說明 |
 | --- | --- |
 | `GET /api/admin/invitations` | 最近的邀請（新的在前）與今天的寄信額度 |
-| `POST /api/admin/invitations` | 邀請使用者，body 為 `{"emails": [...]}`；一次最多 10 位，電子郵件轉成小寫並去除重複 |
+| `POST /api/admin/invitations` | 邀請使用者，body 為 `{"emails": [...]}`；一次最多 10 位，電子郵件轉成小寫並去除重複。核准使用者的申請也使用這個 API |
+| `POST /api/admin/invitations/reject` | 拒絕使用者的申請，body 同上；不是「待核准」的電子郵件會略過，回應被拒絕的申請 |
 | `GET /api/admin/users` | 所有使用者（電子郵件、帳號狀態、是否啟用、是否為管理員） |
 | `POST /api/admin/users/{user_id}/actions` | 對使用者執行操作，body 為 `{"action": "..."}`：`disable`、`enable`、`grant_admin`、`revoke_admin`、`reset_password`、`sign_out` |
 | `GET /api/admin/usage` | 今天每位使用者的下載工作數量與寄信額度 |
 | `GET /api/admin/credentials/x-api` | X API Bearer Token 的狀態（只含末 4 碼） |
 | `PUT /api/admin/credentials/x-api` | 更換 token，body 為 `{"token": "..."}` |
 
-邀請結果中每一位的 `status` 為 `sent`（已寄出）、`queued`（排程中，`send_after` 之後寄出）、`exists`（已經完成註冊）或 `failed`（無法寄出，原因在 `error`）：
+邀請結果中每一位的 `status` 為 `sent`（已寄出）、`queued`（排程中，`send_after` 之後寄出）、`exists`（已經完成註冊）或 `failed`（無法寄出，原因在 `error`）。`GET /api/admin/invitations` 另外會列出使用者的申請：`requested`（待核准，`invited_by` 為空字串）與 `rejected`（已拒絕，`invited_by` 為拒絕的管理員）：
 
 ```json
 {
@@ -446,6 +463,7 @@ fields @timestamp, level_label, logger, message
 | `logger.py` | XMDLogger：正體中文 log，terminal 文字／CloudWatch JSON |
 | `serverless/api.py` | 第二版 API Lambda：確認登入身分、建立／查詢工作、查詢配額 |
 | `serverless/apigw.py` | API Gateway 請求與回應的共用工具（JSON、錯誤、claims） |
+| `serverless/origin.py` | 確認 API 請求經由 CloudFront 轉送（比對 `X-Origin-Verify` 標頭） |
 | `serverless/admin_api.py` | 管理後台 API（限 `admins` 群組） |
 | `serverless/users.py` | Cognito 使用者管理：列出帳號、停用／啟用、管理員、重設密碼、登出所有裝置 |
 | `serverless/credentials.py` | X API Bearer Token 的狀態與更換（SSM SecureString） |
