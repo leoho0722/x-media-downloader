@@ -516,7 +516,7 @@ def test_get_passkeys_does_not_log_access_token(
     handle_request(_get_passkeys(), dependencies)
     handle_request(_get_passkeys("revoked-token"), dependencies)
 
-    assert "已查詢 passkey" in caplog.text
+    assert "已查詢 Passkey" in caplog.text
     assert ACCESS_TOKEN not in caplog.text
     assert "revoked-token" not in caplog.text
 

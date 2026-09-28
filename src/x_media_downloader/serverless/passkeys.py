@@ -1,6 +1,6 @@
-"""查詢使用者是否已經註冊 passkey。
+"""查詢使用者是否已經註冊 Passkey。
 
-Cognito 沒有管理員查詢 passkey 的 API，只能以使用者本人的 access token
+Cognito 沒有管理員查詢 Passkey 的 API，只能以使用者本人的 access token
 （需要 ``aws.cognito.signin.user.admin`` scope）呼叫
 ``ListWebAuthnCredentials``。這個操作不經過 IAM，Lambda 角色不需要額外權限。
 """
@@ -19,7 +19,7 @@ INVALID_TOKEN_ERRORS = frozenset({"NotAuthorizedException"})
 
 
 class PasskeyLookupError(Exception):
-    """無法向 Cognito 查詢 passkey。"""
+    """無法向 Cognito 查詢 Passkey。"""
 
 
 class InvalidAccessTokenError(PasskeyLookupError):
@@ -27,7 +27,7 @@ class InvalidAccessTokenError(PasskeyLookupError):
 
 
 class PasskeyDirectory:
-    """以使用者的 access token 向 Cognito 查詢 passkey。"""
+    """以使用者的 access token 向 Cognito 查詢 Passkey。"""
 
     def __init__(self, client: Any) -> None:
         """建立查詢元件。
@@ -38,7 +38,7 @@ class PasskeyDirectory:
         self._client = client
 
     def has_passkey(self, access_token: str) -> bool:
-        """回傳 access token 的擁有者是否已經註冊至少一個 passkey。
+        """回傳 access token 的擁有者是否已經註冊至少一個 Passkey。
 
         Raises:
             InvalidAccessTokenError: Cognito 不接受這個 access token。
@@ -52,6 +52,6 @@ class PasskeyDirectory:
             code = exc.response.get("Error", {}).get("Code", "")
             if code in INVALID_TOKEN_ERRORS:
                 raise InvalidAccessTokenError(code) from exc
-            logger.warning("無法向 Cognito 查詢 passkey", code=code)
+            logger.warning("無法向 Cognito 查詢 Passkey", code=code)
             raise PasskeyLookupError(code) from exc
         return bool(response.get("Credentials"))

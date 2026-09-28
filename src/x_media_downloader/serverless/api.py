@@ -13,7 +13,7 @@
 - ``GET /api/jobs/{job_id}/selections/{selection_id}``：查詢打包狀態；
   完成後附上 zip 下載連結。
 - ``GET /api/quota``：查詢今天剩餘的下載工作數量。
-- ``GET /api/passkeys``：查詢使用者是否已經註冊 passkey；以
+- ``GET /api/passkeys``：查詢使用者是否已經註冊 Passkey；以
   ``X-Cognito-Access-Token`` 標頭帶入使用者的 access token（見
   :mod:`passkeys`），回應為 ``{"registered": true}``。
 - ``/api/admin/*``：管理後台（限管理員，見 :mod:`admin_api`）。
@@ -156,7 +156,7 @@ class ApiDependencies:
     """啟動 Worker 的元件。"""
 
     passkeys: PasskeyDirectory
-    """查詢使用者是否已經註冊 passkey 的元件。"""
+    """查詢使用者是否已經註冊 Passkey 的元件。"""
 
     clock: Clock = utc_now
     """回傳目前時間的函式。"""
@@ -239,7 +239,7 @@ def handle_request(
 def _get_passkeys(
     event: Mapping[str, Any], dependencies: ApiDependencies
 ) -> Response:
-    """回應使用者是否已經註冊 passkey。
+    """回應使用者是否已經註冊 Passkey。
 
     access token 只用來呼叫 Cognito，不寫進 log。
     """
@@ -251,8 +251,8 @@ def _get_passkeys(
     except InvalidAccessTokenError as exc:
         raise ApiError(401, "登入已失效，請重新登入") from exc
     except PasskeyLookupError as exc:
-        raise ApiError(502, "暫時無法查詢 passkey，請稍後再試") from exc
-    logger.debug("已查詢 passkey", registered=registered)
+        raise ApiError(502, "暫時無法查詢 Passkey，請稍後再試") from exc
+    logger.debug("已查詢 Passkey", registered=registered)
     return json_response(200, {"registered": registered})
 
 

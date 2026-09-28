@@ -122,7 +122,7 @@ def cognito_client() -> Any:
 
 @cache
 def passkey_directory() -> PasskeyDirectory:
-    """回傳以使用者 access token 查詢 passkey 的元件。"""
+    """回傳以使用者 access token 查詢 Passkey 的元件。"""
     return PasskeyDirectory(cognito_client())
 
 

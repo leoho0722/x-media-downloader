@@ -988,7 +988,7 @@ function loginCredentialCard() {
   const picker = LK.Combobox({
     label: "使用者",
     placeholder: "輸入電子郵件搜尋",
-    help: "passkey 只能由使用者本人登入後移除。",
+    help: "Passkey 只能由使用者本人登入後移除。",
     emptyText: "找不到這位使用者",
     options: admin.users.map((user) => ({ label: user.email, value: user.id })),
     onChange: setSelected,

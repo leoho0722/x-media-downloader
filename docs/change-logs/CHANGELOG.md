@@ -8,15 +8,15 @@
 
 ### 新增
 
-- API：`GET /api/passkeys` 回應使用者是否已經註冊 passkey（`{"registered": true}`）。除了 ID token，另外以 `X-Cognito-Access-Token` 標頭帶入 access token；API Lambda 以它呼叫 Cognito 的 `ListWebAuthnCredentials`（不經過 IAM，Lambda 角色不需要額外權限），access token 不寫進 log
+- API：`GET /api/passkeys` 回應使用者是否已經註冊 Passkey（`{"registered": true}`）。除了 ID token，另外以 `X-Cognito-Access-Token` 標頭帶入 access token；API Lambda 以它呼叫 Cognito 的 `ListWebAuthnCredentials`（不經過 IAM，Lambda 角色不需要額外權限），access token 不寫進 log
 
 ### 變更
 
-- Web：登入後在 `localStorage` 另外保存 access token，與 ID token 一起換新；0.1.0 保存的登入狀態沒有 access token，第一次查詢 passkey 時自動以 refresh token 換新
+- Web：登入後在 `localStorage` 另外保存 access token，與 ID token 一起換新；0.1.0 保存的登入狀態沒有 access token，第一次查詢 Passkey 時自動以 refresh token 換新
 
 ### 修正
 
-- Web：已經註冊 passkey 的使用者，下載頁不再顯示「改用 passkey 登入」的提示。提示一開始隱藏，每次載入頁面查詢一次，還沒有 passkey 才顯示；查詢失敗時不顯示。頁面下方的「新增 passkey」保留
+- Web：已經註冊 Passkey 的使用者，下載頁不再顯示「改用 Passkey 登入」的提示。提示一開始隱藏，每次載入頁面查詢一次，還沒有 Passkey 才顯示；查詢失敗時不顯示。頁面下方的「新增 Passkey」保留
 
 ## [0.1.0] - 2026-09-28
 
@@ -42,7 +42,7 @@
 #### Web 與 API（AWS Lambda）
 
 - SAM 範本：Lambda（Python 3.14、arm64）、API Gateway、DynamoDB、S3、CloudFront、Cognito 與 SSM
-- Cognito 邀請制登入：密碼或 passkey（managed login v2）；Web 以 Authorization Code + PKCE 取得 token
+- Cognito 邀請制登入：密碼或 Passkey（managed login v2）；Web 以 Authorization Code + PKCE 取得 token
 - 每人每日下載工作上限（`DailyJobLimit`，預設 20）與每個工作的推文上限（`MaxTweetsPerJob`，預設 20）
 - 下載流程：Worker 先把媒體清單存成 `manifests/{job_id}.json`，使用者在 Gallery 勾選或全部下載後，才下載並打包成 `archives/{job_id}/{selection_id}.zip`；下載失敗的檔案略過並列在 `failures`，打包進度最多每 2 秒更新一次
 - 管理後台：邀請管理（寄信額度用完時排到隔天寄送）、使用者管理、用量總覽、X API Bearer Token 與使用者登入憑證的管理

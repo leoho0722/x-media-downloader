@@ -5,7 +5,7 @@
  * 登入後把 token 存在 localStorage，ID token 過期前以 refresh token 換新。
  * refresh token 最長 30 天有效，到期後需要重新登入。
  *
- * API 以 ID token 驗證身分；access token 只在查詢使用者是否已有 passkey 時
+ * API 以 ID token 驗證身分；access token 只在查詢使用者是否已有 Passkey 時
  * 交給本站 API（Cognito 的 ListWebAuthnCredentials 只接受 access token）。
  */
 
@@ -18,7 +18,7 @@ const SESSION_STORAGE_KEY = "xmd.session";
 /** 登入流程進行中，在 sessionStorage 保存 state 與 PKCE verifier 的鍵。 */
 const PKCE_STORAGE_KEY = "xmd.pkce";
 
-/** 向 Cognito 要求的 OAuth scope；最後一個讓使用者能在登入頁新增 passkey。 */
+/** 向 Cognito 要求的 OAuth scope；最後一個讓使用者能在登入頁新增 Passkey。 */
 const OAUTH_SCOPES = "openid email aws.cognito.signin.user.admin";
 
 /** Cognito 登入頁使用的語言。 */
@@ -128,7 +128,7 @@ function safeJwtPayload(token) {
  * 保存在 localStorage 的登入 token。
  * @typedef {object} Session
  * @property {string} idToken 呼叫本站 API 時使用的 ID token。
- * @property {string | undefined} accessToken 查詢 passkey 時使用的 access
+ * @property {string | undefined} accessToken 查詢 Passkey 時使用的 access
  *   token；舊版保存的 session 沒有。
  * @property {string} refreshToken 換新 token 時使用的 refresh token。
  * @property {number} expiresAt ID token 與 access token 較早的到期時間（毫秒）。
@@ -229,7 +229,7 @@ class CognitoAuth {
     }
   }
 
-  /** 新增 passkey 的 Cognito 頁面網址；新增完成後導回本站。 */
+  /** 新增 Passkey 的 Cognito 頁面網址；新增完成後導回本站。 */
   get passkeyUrl() {
     const params = new URLSearchParams({
       client_id: this.clientId,

@@ -2,7 +2,7 @@ AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >-
   X 媒體下載器第二版：CloudFront + S3 靜態網頁、Cognito 邀請制登入
-  （密碼 + passkey，管理員可在網頁邀請使用者）、API Gateway、
+  （密碼 + Passkey，管理員可在網頁邀請使用者）、API Gateway、
   Lambda（Python 3.14 / arm64）、DynamoDB 與 S3。
 
 Parameters:
@@ -225,7 +225,7 @@ Resources:
     Type: AWS::Cognito::UserPool
     Properties:
       UserPoolName: !Sub "${AWS::StackName}-users"
-      # passkey 與 managed login 需要 Essentials 方案。
+      # Passkey 與 managed login 需要 Essentials 方案。
       UserPoolTier: ESSENTIALS
       UsernameAttributes:
         - email
@@ -250,7 +250,7 @@ Resources:
           EmailMessage: >-
             你已受邀使用 X 媒體下載器。帳號：{username}，臨時密碼：{####}。
             請開啟管理員提供的網址登入，首次登入時需要設定新密碼，
-            之後可以在網頁上設定 passkey。臨時密碼 7 天內有效。
+            之後可以在網頁上設定 Passkey。臨時密碼 7 天內有效。
       VerificationMessageTemplate:
         DefaultEmailOption: CONFIRM_WITH_CODE
         EmailSubject: X 媒體下載器驗證碼
@@ -267,7 +267,7 @@ Resources:
           AllowedFirstAuthFactors:
             - PASSWORD
             - WEB_AUTHN
-      # passkey 綁定在登入頁的網域上。不指定 WebAuthnRelyingPartyID：沒有
+      # Passkey 綁定在登入頁的網域上。不指定 WebAuthnRelyingPartyID：沒有
       # Cognito 自訂網域時，預設就是這個 User Pool 的前綴網域
       # （UserPoolDomain）。前綴網域要等 User Pool 建立後才存在，建立時直接
       # 指定會被 Cognito 拒絕（RelyingPartyId cannot be reserved domain…）。
@@ -289,7 +289,7 @@ Resources:
         - UseDefaultAuthDomainPrefix
         - !Sub "xmd-${AWS::AccountId}"
         - !Ref AuthDomainPrefix
-      # 2 = 新版 managed login（支援 passkey 與品牌設定）。
+      # 2 = 新版 managed login（支援 Passkey 與品牌設定）。
       ManagedLoginVersion: 2
 
   UserPoolClient:
@@ -305,7 +305,7 @@ Resources:
       AllowedOAuthScopes:
         - openid
         - email
-        # 讓使用者在登入頁管理自己的 passkey。
+        # 讓使用者在登入頁管理自己的 Passkey。
         - aws.cognito.signin.user.admin
       SupportedIdentityProviders:
         - COGNITO
@@ -320,7 +320,7 @@ Resources:
           - !Ref ExtraCallbackUrl
         - - !Sub "https://${Distribution.DomainName}/"
       ExplicitAuthFlows:
-        # 選擇式登入（密碼或 passkey）。
+        # 選擇式登入（密碼或 Passkey）。
         - ALLOW_USER_AUTH
         - ALLOW_REFRESH_TOKEN_AUTH
       # 登入最長維持 30 天；ID／access token 每小時以 refresh token 換新。
@@ -539,7 +539,7 @@ Resources:
             RestApiId: !Ref DownloaderApi
             Path: /api/quota
             Method: get
-        # 以使用者的 access token 向 Cognito 查詢是否已有 passkey；
+        # 以使用者的 access token 向 Cognito 查詢是否已有 Passkey；
         # ListWebAuthnCredentials 不經過 IAM，不需要額外權限。
         GetPasskeys:
           Type: Api

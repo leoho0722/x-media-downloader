@@ -1,4 +1,4 @@
-"""passkey 查詢的測試。"""
+"""Passkey 查詢的測試。"""
 
 import logging
 from datetime import UTC, datetime
@@ -28,7 +28,7 @@ def client() -> Any:
 
 
 def _credential() -> dict[str, Any]:
-    """回傳一筆 ``ListWebAuthnCredentials`` 的 passkey。"""
+    """回傳一筆 ``ListWebAuthnCredentials`` 的 Passkey。"""
     return {
         "CredentialId": "credential-1",
         "FriendlyCredentialName": "MacBook",
@@ -90,6 +90,6 @@ def test_other_cognito_errors_are_logged_without_token(
 
     assert not isinstance(caught.value, InvalidAccessTokenError)
     [record] = [r for r in caplog.records if r.name == "xmd.passkeys"]
-    assert record.getMessage() == "無法向 Cognito 查詢 passkey"
+    assert record.getMessage() == "無法向 Cognito 查詢 Passkey"
     assert record_fields(record) == {"code": "TooManyRequestsException"}
     assert ACCESS_TOKEN not in caplog.text

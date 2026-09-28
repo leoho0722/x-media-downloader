@@ -64,7 +64,7 @@ CI（`.github/workflows/ci.yml`）會執行上面所有檢查，另外加上 act
   - API：`api.py`、`admin_api.py`，共用 `apigw.py`。
   - Worker：`worker.py`；打包進度由 `selection_progress.py` 計算並節流寫進 DynamoDB 的打包紀錄。
   - Cognito 自訂訊息：`messages.py`。
-  - passkey 查詢：`passkeys.py`，以使用者的 access token 呼叫 `ListWebAuthnCredentials`（Cognito 沒有管理員版的 API，也不經過 IAM）。
+  - Passkey 查詢：`passkeys.py`，以使用者的 access token 呼叫 `ListWebAuthnCredentials`（Cognito 沒有管理員版的 API，也不經過 IAM）。
   - 排程寄送邀請：`invitation_sender.py`。
   - AWS client 與設定集中在 `aws.py`，以 `@cache` 建立。
 - `web/`：原生 JavaScript，沒有建置步驟。

@@ -315,7 +315,7 @@ class FakeCognitoIdp:
         """指定方法要拋出的錯誤（錯誤代碼、訊息）。"""
 
         self.passkeys: dict[str, int] = {}
-        """access token 對應的 passkey 數量；不在其中的 token 視為無效。"""
+        """access token 對應的 Passkey 數量；不在其中的 token 視為無效。"""
 
     def add_user(
         self,
@@ -400,7 +400,7 @@ class FakeCognitoIdp:
         self._record("admin_user_global_sign_out", kwargs)
 
     def list_web_authn_credentials(self, **kwargs: Any) -> dict[str, Any]:
-        """模擬 ``ListWebAuthnCredentials``：列出 token 擁有者的 passkey。"""
+        """模擬 ``ListWebAuthnCredentials``：列出 token 擁有者的 Passkey。"""
         self._check("list_web_authn_credentials")
         token = kwargs["AccessToken"]
         if token not in self.passkeys:
@@ -501,9 +501,9 @@ def user_directory(
 
 @pytest.fixture
 def passkey_directory(cognito_idp: FakeCognitoIdp) -> PasskeyDirectory:
-    """回傳使用假 Cognito client 的 passkey 查詢元件。
+    """回傳使用假 Cognito client 的 Passkey 查詢元件。
 
-    ``USER`` 的 access token 有效，但還沒有註冊 passkey。
+    ``USER`` 的 access token 有效，但還沒有註冊 Passkey。
     """
     cognito_idp.passkeys[ACCESS_TOKEN] = 0
     return PasskeyDirectory(cognito_idp)
