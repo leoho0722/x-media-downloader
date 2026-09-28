@@ -1,0 +1,59 @@
+name: CI
+
+# main 的 push 由 CD（cd.yml）呼叫這個 workflow，通過後才部署。
+on:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Lint & Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          version: "0.12.19"
+          python-version: "3.14"
+          enable-cache: true
+
+      - name: 安裝相依套件
+        run: uv sync --locked --all-extras
+
+      - name: Ruff lint
+        run: uv run ruff check .
+
+      - name: Ruff format
+        run: uv run ruff format --check .
+
+      - name: Pytest
+        run: uv run pytest
+
+      - name: 驗證 CloudFormation template
+        run: uvx cfn-lint@1.57.0 template.yaml deploy/cd-bootstrap.yaml
+
+      # actionlint 也會以 runner 內建的 shellcheck 檢查 run 裡的指令。
+      - name: 檢查 GitHub Actions workflow
+        env:
+          ACTIONLINT_VERSION: "1.7.12"
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "${RUNNER_TEMP}/${archive}" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${archive}"
+          echo "${ACTIONLINT_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check --quiet
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}" actionlint
+          "${RUNNER_TEMP}/actionlint" -color
+
+      - name: 檢查 shell 腳本
+        run: uvx --from shellcheck-py@0.11.0.1 shellcheck scripts/*.sh
+
+      - name: 檢查 Web 前端 JavaScript 語法
+        run: |
+          for file in web/*.js; do
+            node --check "$file"
+          done

@@ -1,0 +1,45 @@
+{
+  "name": "x-media-downloader",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+  "features": {
+    // 第二版部署用的 AWS CLI（預設安裝最新版）。
+    "ghcr.io/devcontainers/features/aws-cli:1": {},
+    // 更新 LeoKit（scripts/update-leokit.sh）需要 Node.js 26 以上。
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "26"
+    }
+  },
+  "containerEnv": {
+    // uv 快取與工作目錄位於不同檔案系統，改用複製避免 hardlink 警告。
+    "UV_LINK_MODE": "copy",
+    "SAM_CLI_TELEMETRY": "0"
+  },
+  // 依 uv.lock 安裝所有相依套件（含 dev 群組與 aws extra），並安裝 SAM CLI。
+  "postCreateCommand": "uv sync --locked --all-extras && uv tool install aws-sam-cli==1.166.2",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-python.python",
+        "charliermarsh.ruff",
+        "amazonwebservices.aws-toolkit-vscode"
+      ],
+      "settings": {
+        "python.defaultInterpreterPath": "${containerWorkspaceFolder}/.venv/bin/python",
+        "python.testing.pytestEnabled": true,
+        "python.testing.pytestArgs": ["tests"],
+        "[python]": {
+          "editor.defaultFormatter": "charliermarsh.ruff",
+          "editor.formatOnSave": true,
+          "editor.codeActionsOnSave": {
+            "source.fixAll.ruff": "explicit",
+            "source.organizeImports.ruff": "explicit"
+          },
+          // PEP 8：每行最多 79 個字元。
+          "editor.rulers": [79]
+        }
+      }
+    }
+  }
+}

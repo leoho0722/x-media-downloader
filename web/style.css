@@ -1,0 +1,397 @@
+/*
+ * 頁面版面。元件樣式全部來自 LeoKit（vendor/leokit/），這裡只安排版面，
+ * 並且只使用 LeoKit 的 token，不寫死任何色彩或尺寸。
+ */
+
+/* LeoKit 元件多半設定了 display，會蓋過瀏覽器對 hidden 屬性的預設樣式。 */
+[hidden] {
+  display: none !important;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+}
+
+.page-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.page {
+  max-width: var(--content-max);
+  margin: 0 auto;
+  padding: var(--spacing-24) var(--spacing-16) var(--spacing-48);
+}
+
+.page-intro {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+.section-title {
+  margin: 0;
+  color: var(--text-primary);
+}
+
+.section-sub {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+/*
+ * 按鈕載入態：LeoKit 的按鈕規範要求保留原尺寸、換成 spinner 並鎖住互動，
+ * 但沒有提供對應樣式；spinner 預設的 brand 色在主要按鈕上會看不見，
+ * 這裡改用按鈕自身的前景色。
+ */
+.lk-btn[aria-busy="true"] {
+  pointer-events: none;
+}
+
+.lk-btn[aria-busy="true"] .lk-spinner {
+  width: var(--icon-md);
+  height: var(--icon-md);
+}
+
+.lk-btn--primary[aria-busy="true"] .lk-spinner {
+  border-color: var(--brand-hover);
+  border-top-color: var(--text-on-brand);
+}
+
+.job-head {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-12);
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.page-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-8);
+}
+
+.page-note p {
+  margin: 0;
+  color: var(--text-tertiary);
+}
+
+.page-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--spacing-12);
+  padding: var(--spacing-48) 0;
+  color: var(--text-secondary);
+}
+
+.page-loading p {
+  margin: 0;
+}
+
+/* 電子郵件可能很長：在窄螢幕上截斷，避免擠掉登出按鈕。 */
+.account {
+  min-width: 0;
+  max-width: 40vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.quota {
+  color: var(--text-secondary);
+}
+
+
+.noscript {
+  max-width: var(--content-max);
+  margin: var(--spacing-24) auto;
+  padding: 0 var(--spacing-16);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* 管理員的頁首有三個動作：窄螢幕上隱藏電子郵件，保留「管理後台／返回下載」與登出。 */
+@media (max-width: 480px) {
+  .account--compact {
+    display: none;
+  }
+}
+
+/* ── 管理後台 ─────────────────────────────────────────────── */
+
+.admin-page {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: var(--spacing-24) var(--spacing-16) var(--spacing-48);
+}
+
+/* 桌機：左側選單 + 內容；手機：選單改為內容上方的分頁。 */
+.admin-layout {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: var(--spacing-24);
+  align-items: start;
+}
+
+.admin-mobile-nav {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .admin-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .admin-nav {
+    display: none;
+  }
+
+  .admin-mobile-nav {
+    display: block;
+  }
+}
+
+.admin-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--spacing-12);
+}
+
+.admin-heading__text {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.admin-heading__text > * + * {
+  margin-top: var(--spacing-4);
+}
+
+.admin-heading__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-8);
+}
+
+/* 手機上兩欄、桌機上最多一列排滿。 */
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: var(--spacing-12);
+}
+
+.stat-card p {
+  margin: 0;
+}
+
+.stat-label {
+  color: var(--text-secondary);
+}
+
+.stat-value {
+  color: var(--text-primary);
+}
+
+.stat-note {
+  color: var(--text-tertiary);
+}
+
+/* 側邊選單是連結，但不需要底線；選取狀態由 LeoKit 的 selected 樣式表達。 */
+.admin-nav .lk-row {
+  text-decoration: none;
+}
+
+/*
+ * 後台表格：儲存格不換行，窄螢幕上改在表格容器內水平捲動；只有較長的
+ * 「說明」欄允許換行。
+ */
+.admin-page .lk-table td {
+  white-space: nowrap;
+}
+
+#invitations-table td:nth-child(3) {
+  min-width: 14em;
+  white-space: normal;
+}
+
+.filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-8);
+}
+
+.table-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-4);
+}
+
+.user-search {
+  max-width: 360px;
+}
+
+/* 原生 dialog：外觀交給內層的 LeoKit Dialog，背景使用 scrim token。 */
+dialog.modal {
+  width: min(100% - 2 * var(--spacing-16), 480px);
+  max-width: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+}
+
+dialog.modal::backdrop {
+  background: var(--bg-scrim);
+}
+
+dialog.modal .lk-dialog {
+  max-width: none;
+}
+
+/* 沒有提示時不佔位置，避免在堆疊版面中多出一段間距。 */
+.form-banner:empty {
+  display: none;
+}
+
+/* ── 下載結果的 Gallery ─────────────────────────────────────── */
+
+.gallery-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-4);
+  color: var(--text-secondary);
+}
+
+.gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: var(--spacing-8);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gallery-cell {
+  min-width: 0;
+}
+
+/* 每個項目是一個可切換的按鈕（aria-pressed），縮圖以正方形裁切。 */
+.gallery-item {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  padding: 0;
+  overflow: hidden;
+  border: var(--hairline) solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-inset);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.gallery-item:focus-visible {
+  outline: var(--focus-ring-w) solid var(--border-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.gallery-item[aria-pressed="true"] {
+  border-color: var(--brand);
+  box-shadow: inset 0 0 0 2px var(--brand);
+}
+
+.gallery-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.gallery-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+}
+
+/* 右上角的勾選標記：未選取是空心圓，選取後填滿並顯示勾號。 */
+.gallery-check {
+  position: absolute;
+  top: var(--spacing-8);
+  right: var(--spacing-8);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--icon-lg);
+  height: var(--icon-lg);
+  border: 2px solid var(--text-on-brand);
+  border-radius: 50%;
+  background: var(--bg-scrim);
+  color: transparent;
+}
+
+.gallery-check svg {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+}
+
+.gallery-item[aria-pressed="true"] .gallery-check {
+  border-color: var(--brand);
+  background: var(--brand);
+  color: var(--text-on-brand);
+}
+
+.gallery-badge {
+  position: absolute;
+  bottom: var(--spacing-8);
+  left: var(--spacing-8);
+}
+
+.gallery-note {
+  margin: 0;
+  color: var(--text-tertiary);
+}
+
+.gallery-actions {
+  flex-wrap: wrap;
+}
+
+/* 打包中的進度：進度條與百分比一列，下方為已下載的檔案數。 */
+.gallery-progress {
+  display: grid;
+  gap: var(--spacing-4);
+}
+
+.gallery-progress-row {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-8);
+}
+
+.gallery-progress-row .lk-progress {
+  flex: 1;
+}
+
+.gallery-progress-text {
+  margin: 0;
+  color: var(--text-secondary);
+}

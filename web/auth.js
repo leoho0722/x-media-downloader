@@ -1,0 +1,425 @@
+"use strict";
+
+/*
+ * Cognito 登入：以 Authorization Code + PKCE 導向 Cognito managed login，
+ * 登入後把 token 存在 localStorage，ID token 過期前以 refresh token 換新。
+ * refresh token 最長 30 天有效，到期後需要重新登入。
+ */
+
+/** 登入設定檔的路徑，由 scripts/deploy.sh 依 stack 輸出產生。 */
+const AUTH_CONFIG_PATH = "config.json";
+
+/** 在 localStorage 保存登入 token 時使用的鍵。 */
+const SESSION_STORAGE_KEY = "xmd.session";
+
+/** 登入流程進行中，在 sessionStorage 保存 state 與 PKCE verifier 的鍵。 */
+const PKCE_STORAGE_KEY = "xmd.pkce";
+
+/** 向 Cognito 要求的 OAuth scope；最後一個讓使用者能在登入頁新增 passkey。 */
+const OAUTH_SCOPES = "openid email aws.cognito.signin.user.admin";
+
+/** Cognito 登入頁使用的語言。 */
+const LOGIN_LANGUAGE = "zh-TW";
+
+/** 管理員所屬的 Cognito 群組；需與 SAM template 的 AdminGroup 一致。 */
+const ADMIN_GROUP = "admins";
+
+/** ID token 剩餘有效時間少於這個毫秒數時先換新，避免送出途中過期。 */
+const TOKEN_REFRESH_MARGIN_MS = 60 * 1000;
+
+/** 登入相關錯誤；訊息可直接顯示給使用者。 */
+class AuthError extends Error {
+  /**
+   * @param {string} message 顯示給使用者的訊息。
+   * @param {{expired?: boolean}} [options] 其他資訊。
+   */
+  constructor(message, options = {}) {
+    super(message);
+    /** 登入是否已經失效，需要重新登入。 */
+    this.expired = Boolean(options.expired);
+  }
+}
+
+/**
+ * 讀寫瀏覽器儲存空間；瀏覽器封鎖儲存空間時不影響頁面運作。
+ * @param {() => T} action 要執行的動作。
+ * @param {T} fallback 失敗時的回傳值。
+ * @returns {T}
+ * @template T
+ */
+function safeStorage(action, fallback) {
+  try {
+    return action();
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * 把位元組編碼成 base64url（不含補齊的 `=`）。
+ * @param {Uint8Array} bytes 要編碼的位元組。
+ * @returns {string}
+ */
+function base64Url(bytes) {
+  let binary = "";
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte);
+  }
+  return btoa(binary)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+/**
+ * 產生密碼學安全的隨機字串。
+ * @param {number} byteLength 隨機位元組數。
+ * @returns {string}
+ */
+function randomString(byteLength) {
+  return base64Url(crypto.getRandomValues(new Uint8Array(byteLength)));
+}
+
+/**
+ * 依 PKCE 規範（S256）由 verifier 算出 challenge。
+ * @param {string} verifier PKCE code verifier。
+ * @returns {Promise<string>}
+ */
+async function pkceChallenge(verifier) {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(verifier),
+  );
+  return base64Url(new Uint8Array(digest));
+}
+
+/**
+ * 解析 JWT 的 payload；只用來讀取顯示用的資訊與到期時間，不做驗證
+ * （驗證由 API Gateway 的 Cognito authorizer 負責）。
+ * @param {string} token JWT。
+ * @returns {any}
+ */
+function decodeJwtPayload(token) {
+  const part = (token.split(".")[1] ?? "")
+    .replace(/-/g, "+")
+    .replace(/_/g, "/");
+  const padded = part + "=".repeat((4 - (part.length % 4)) % 4);
+  const bytes = Uint8Array.from(atob(padded), (char) => char.charCodeAt(0));
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+/** Cognito 登入狀態與 token 管理。 */
+class CognitoAuth {
+  /**
+   * @param {{authDomain: string, clientId: string}} config 登入設定。
+   * @param {string} redirectUri 登入、登出後導回的網址，需與 app client
+   *   設定的 callback URL 完全一致。
+   */
+  constructor(config, redirectUri) {
+    /** Cognito managed login 的網址（不含結尾的 `/`）。 */
+    this.domain = config.authDomain.replace(/\/+$/, "");
+    /** Cognito app client ID。 */
+    this.clientId = config.clientId;
+    /** 登入、登出後導回的網址。 */
+    this.redirectUri = redirectUri;
+    /**
+     * 目前的登入 token；未登入時為 `null`。
+     * @type {null | {idToken: string, refreshToken: string, expiresAt: number}}
+     */
+    this.session = this.loadSession();
+    /**
+     * 進行中的換新請求；同時有多個請求需要換新時共用同一個。
+     * @type {null | Promise<void>}
+     */
+    this.refreshing = null;
+  }
+
+  /**
+   * 載入登入設定並建立實例。
+   * @param {string} redirectUri 登入、登出後導回的網址。
+   * @returns {Promise<CognitoAuth>}
+   */
+  static async load(redirectUri) {
+    let config = null;
+    try {
+      const response = await fetch(AUTH_CONFIG_PATH, { cache: "no-store" });
+      config = response.ok ? await response.json() : null;
+    } catch {
+      config = null;
+    }
+    if (
+      typeof config?.authDomain !== "string" ||
+      !config.authDomain.startsWith("https://") ||
+      typeof config?.clientId !== "string" ||
+      !config.clientId
+    ) {
+      throw new AuthError("無法載入登入設定，請聯絡部署這個服務的人。");
+    }
+    return new CognitoAuth(config, redirectUri);
+  }
+
+  /** 是否已登入。 */
+  get signedIn() {
+    return this.session !== null;
+  }
+
+  /** 登入使用者的電子郵件；未登入或無法解析時為空字串。 */
+  get email() {
+    if (!this.session) {
+      return "";
+    }
+    try {
+      return String(decodeJwtPayload(this.session.idToken).email ?? "");
+    } catch {
+      return "";
+    }
+  }
+
+  /** 登入使用者的 ID（ID token 的 `sub`）；未登入或無法解析時為空字串。 */
+  get sub() {
+    if (!this.session) {
+      return "";
+    }
+    try {
+      return String(decodeJwtPayload(this.session.idToken).sub ?? "");
+    } catch {
+      return "";
+    }
+  }
+
+  /**
+   * 登入使用者是否為管理員；只用來決定是否顯示管理功能，
+   * 權限由 API 依驗證過的 token 判斷。
+   */
+  get isAdmin() {
+    if (!this.session) {
+      return false;
+    }
+    try {
+      const groups = decodeJwtPayload(this.session.idToken)["cognito:groups"];
+      return Array.isArray(groups) && groups.includes(ADMIN_GROUP);
+    } catch {
+      return false;
+    }
+  }
+
+  /** 新增 passkey 的 Cognito 頁面網址；新增完成後導回本站。 */
+  get passkeyUrl() {
+    const params = new URLSearchParams({
+      client_id: this.clientId,
+      redirect_uri: this.redirectUri,
+    });
+    return `${this.domain}/passkeys/add?${params}`;
+  }
+
+  /** 導向 Cognito 登入頁。 */
+  async signIn() {
+    const state = randomString(32);
+    const verifier = randomString(48);
+    safeStorage(
+      () =>
+        sessionStorage.setItem(
+          PKCE_STORAGE_KEY,
+          JSON.stringify({ state, verifier }),
+        ),
+      undefined,
+    );
+    const params = new URLSearchParams({
+      response_type: "code",
+      client_id: this.clientId,
+      redirect_uri: this.redirectUri,
+      scope: OAUTH_SCOPES,
+      state,
+      code_challenge: await pkceChallenge(verifier),
+      code_challenge_method: "S256",
+      lang: LOGIN_LANGUAGE,
+    });
+    window.location.assign(`${this.domain}/oauth2/authorize?${params}`);
+  }
+
+  /**
+   * 處理 Cognito 登入頁導回的網址：以授權碼換取 token。
+   * @returns {Promise<boolean>} 網址是否為登入結果。
+   */
+  async handleRedirect() {
+    const url = new URL(window.location.href);
+    const code = url.searchParams.get("code");
+    const error = url.searchParams.get("error");
+    if (!code && !error) {
+      return false;
+    }
+    // 清掉網址上的授權碼，避免重新整理或分享網址時外流。
+    window.history.replaceState(null, "", url.pathname);
+    const saved = safeStorage(
+      () => JSON.parse(sessionStorage.getItem(PKCE_STORAGE_KEY) ?? "null"),
+      null,
+    );
+    safeStorage(() => sessionStorage.removeItem(PKCE_STORAGE_KEY), undefined);
+
+    if (error) {
+      throw new AuthError("登入沒有完成，請再試一次。");
+    }
+    if (!saved || saved.state !== url.searchParams.get("state")) {
+      throw new AuthError("登入流程已失效，請重新登入。");
+    }
+    const tokens = await this.requestTokens({
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: this.redirectUri,
+      code_verifier: saved.verifier,
+    });
+    this.saveSession(tokens, tokens.refresh_token);
+    return true;
+  }
+
+  /**
+   * 回傳有效的 ID token，快過期時先換新。
+   * @returns {Promise<string>}
+   */
+  async idToken() {
+    if (!this.session) {
+      throw new AuthError("請先登入。", { expired: true });
+    }
+    if (Date.now() >= this.session.expiresAt - TOKEN_REFRESH_MARGIN_MS) {
+      await this.refresh();
+    }
+    return this.session.idToken;
+  }
+
+  /**
+   * 以 refresh token 換新 ID token；refresh token 失效時登出。
+   * @returns {Promise<void>}
+   */
+  refresh() {
+    this.refreshing ??= this.refreshOnce().finally(() => {
+      this.refreshing = null;
+    });
+    return this.refreshing;
+  }
+
+  /**
+   * 實際送出換新請求。
+   * @returns {Promise<void>}
+   */
+  async refreshOnce() {
+    const refreshToken = this.session?.refreshToken;
+    if (!refreshToken) {
+      this.clear();
+      throw new AuthError("登入已過期，請重新登入。", { expired: true });
+    }
+    let tokens;
+    try {
+      tokens = await this.requestTokens({
+        grant_type: "refresh_token",
+        refresh_token: refreshToken,
+      });
+    } catch (error) {
+      if (error instanceof AuthError && error.expired) {
+        this.clear();
+      }
+      throw error;
+    }
+    this.saveSession(tokens, tokens.refresh_token ?? refreshToken);
+  }
+
+  /**
+   * 呼叫 Cognito 的 token endpoint。
+   * @param {Record<string, string>} params 表單參數（不含 client_id）。
+   * @returns {Promise<any>} 回應的 JSON 內容。
+   */
+  async requestTokens(params) {
+    let response;
+    try {
+      response = await fetch(`${this.domain}/oauth2/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ client_id: this.clientId, ...params }),
+      });
+    } catch {
+      throw new AuthError("無法連線到登入服務，請檢查網路後再試一次。");
+    }
+    let data = null;
+    try {
+      data = await response.json();
+    } catch {
+      // 回應不是 JSON，交由狀態碼判斷。
+    }
+    if (response.ok && typeof data?.id_token === "string") {
+      return data;
+    }
+    if (data?.error === "invalid_grant") {
+      // 授權碼已使用過，或 refresh token 已過期、被撤銷。
+      throw new AuthError("登入已過期，請重新登入。", { expired: true });
+    }
+    throw new AuthError("登入服務發生錯誤，請稍後再試。");
+  }
+
+  /**
+   * 保存 token。
+   * @param {any} tokens token endpoint 回應的內容。
+   * @param {string} refreshToken 要保存的 refresh token。
+   */
+  saveSession(tokens, refreshToken) {
+    const claims = decodeJwtPayload(tokens.id_token);
+    this.session = {
+      idToken: tokens.id_token,
+      refreshToken,
+      expiresAt: Number(claims.exp) * 1000,
+    };
+    safeStorage(
+      () =>
+        localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(this.session)),
+      undefined,
+    );
+  }
+
+  /**
+   * 讀取保存的 token；內容不完整時視為未登入。
+   * @returns {null | {idToken: string, refreshToken: string, expiresAt: number}}
+   */
+  loadSession() {
+    const session = safeStorage(
+      () => JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY) ?? "null"),
+      null,
+    );
+    if (
+      typeof session?.idToken !== "string" ||
+      typeof session?.refreshToken !== "string" ||
+      !Number.isFinite(session?.expiresAt)
+    ) {
+      return null;
+    }
+    return session;
+  }
+
+  /** 清除本機保存的 token。 */
+  clear() {
+    this.session = null;
+    safeStorage(() => localStorage.removeItem(SESSION_STORAGE_KEY), undefined);
+  }
+
+  /** 撤銷 refresh token、清除本機 token，再導向 Cognito 登出。 */
+  async signOut() {
+    const refreshToken = this.session?.refreshToken;
+    this.clear();
+    if (refreshToken) {
+      try {
+        await fetch(`${this.domain}/oauth2/revoke`, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({
+            token: refreshToken,
+            client_id: this.clientId,
+          }),
+        });
+      } catch {
+        // 撤銷失敗仍繼續登出；refresh token 最晚 30 天後失效。
+      }
+    }
+    const params = new URLSearchParams({
+      client_id: this.clientId,
+      logout_uri: this.redirectUri,
+    });
+    window.location.assign(`${this.domain}/logout?${params}`);
+  }
+}

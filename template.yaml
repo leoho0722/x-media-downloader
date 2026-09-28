@@ -1,0 +1,731 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  X 媒體下載器第二版：CloudFront + S3 靜態網頁、Cognito 邀請制登入
+  （密碼 + passkey，管理員可在網頁邀請使用者）、API Gateway、
+  Lambda（Python 3.14 / arm64）、DynamoDB 與 S3。
+
+Parameters:
+  BearerTokenParameterName:
+    Type: String
+    Default: x-media-downloader/x-api-bearer-token
+    AllowedPattern: "^[A-Za-z0-9_.\\-/]+$"
+    Description: >-
+      存放 X API Bearer Token 的 SSM SecureString 參數名稱（不含開頭的 /），
+      部署前需先建立。
+  AuthDomainPrefix:
+    Type: String
+    Default: ""
+    AllowedPattern: "^([a-z0-9](?:[a-z0-9\\-]{0,61}[a-z0-9])?)?$"
+    Description: >-
+      Cognito 登入頁的前綴網域（<前綴>.auth.<區域>.amazoncognito.com），
+      同一區域內不可與他人重複；留空時使用 xmd-<帳號 ID>。
+  ExtraCallbackUrl:
+    Type: String
+    Default: ""
+    AllowedPattern: "^(https://[^/]+/)?$"
+    Description: >-
+      額外允許的登入回呼網址，例如 CloudFront 的自訂網域
+      https://dl.example.com/（結尾需有 /）；留空表示只允許 CloudFront 網址。
+  DailyJobLimit:
+    Type: Number
+    Default: 20
+    MinValue: 1
+    Description: 每位使用者每天可建立的下載工作數量。
+  QuotaTimezone:
+    Type: String
+    Default: Asia/Taipei
+    Description: 計算每日配額與寄信額度的時區（IANA 名稱），每天零點重置。
+  EmailDailyLimit:
+    Type: Number
+    Default: 50
+    MinValue: 1
+    Description: >-
+      Cognito 每天可以寄出的信件數量（內建寄信功能每個 AWS 帳號每天 50 封，
+      邀請信、驗證碼與忘記密碼的信都算在內）；超過的邀請排到隔天寄送。
+      調低可保留額度給忘記密碼等信件。
+  ApiRateLimit:
+    Type: Number
+    Default: 5
+    MinValue: 1
+    Description: 整個 API 每秒請求數上限（所有使用者共用，stage throttle）。
+  ApiBurstLimit:
+    Type: Number
+    Default: 10
+    MinValue: 1
+    Description: 整個 API 瞬間請求數上限（所有使用者共用，stage burst）。
+  MaxTweetsPerJob:
+    Type: Number
+    Default: 20
+    MinValue: 1
+    MaxValue: 100
+    Description: 每個下載工作最多可包含的推文數。
+  ArchiveRetentionDays:
+    Type: Number
+    Default: 1
+    MinValue: 1
+    Description: 媒體清單、zip 檔與工作紀錄的保留天數。
+  DownloadUrlExpiresSeconds:
+    Type: Number
+    Default: 3600
+    MinValue: 60
+    MaxValue: 604800
+    Description: zip 下載連結（presigned URL）的有效秒數。
+  WorkerMemorySize:
+    Type: Number
+    Default: 1024
+    MinValue: 128
+    MaxValue: 10240
+    Description: Worker Lambda 的記憶體（MB）。
+  WorkerEphemeralStorageSize:
+    Type: Number
+    Default: 2048
+    MinValue: 512
+    MaxValue: 10240
+    Description: Worker Lambda 的 /tmp 空間（MB），需容納一次下載的所有媒體。
+  LogLevel:
+    Type: String
+    Default: INFO
+    AllowedValues:
+      - DEBUG
+      - INFO
+      - WARNING
+      - ERROR
+    Description: XMDLogger 寫到 CloudWatch Logs 的最低等級。
+
+Conditions:
+  UseDefaultAuthDomainPrefix: !Equals [!Ref AuthDomainPrefix, ""]
+  HasExtraCallbackUrl: !Not [!Equals [!Ref ExtraCallbackUrl, ""]]
+
+Globals:
+  Function:
+    Runtime: python3.14
+    Architectures:
+      - arm64
+    Environment:
+      Variables:
+        XMD_JOBS_TABLE: !Ref JobsTable
+        XMD_ARCHIVE_BUCKET: !Ref ArchiveBucket
+        XMD_USAGE_TABLE: !Ref UsageTable
+        XMD_INVITATIONS_TABLE: !Ref InvitationsTable
+        XMD_QUOTA_TIMEZONE: !Ref QuotaTimezone
+        XMD_EMAIL_DAILY_LIMIT: !Ref EmailDailyLimit
+        XMD_X_API_BEARER_TOKEN_PARAMETER: !Sub "/${BearerTokenParameterName}"
+        XMD_MAX_TWEETS_PER_JOB: !Ref MaxTweetsPerJob
+        XMD_DOWNLOAD_URL_EXPIRES: !Ref DownloadUrlExpiresSeconds
+        XMD_JOB_RETENTION_DAYS: !Ref ArchiveRetentionDays
+        XMD_LOG_LEVEL: !Ref LogLevel
+  Api:
+    # 避免 SAM 額外建立名為 Stage 的 stage。
+    OpenApiVersion: "3.0.1"
+
+Resources:
+  # ── 資料儲存 ──────────────────────────────────────────────
+
+  JobsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: job_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: job_id
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  UsageTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: usage_key
+          AttributeType: S
+      KeySchema:
+        - AttributeName: usage_key
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  InvitationsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: email
+          AttributeType: S
+      KeySchema:
+        - AttributeName: email
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  ArchiveBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireArchives
+            Status: Enabled
+            Prefix: archives/
+            ExpirationInDays: !Ref ArchiveRetentionDays
+          # 媒體清單（JSON）：Gallery 顯示與按下下載時使用。
+          - Id: ExpireManifests
+            Status: Enabled
+            Prefix: manifests/
+            ExpirationInDays: !Ref ArchiveRetentionDays
+          - Id: AbortIncompleteUploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+
+  ArchiveBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ArchiveBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt ArchiveBucket.Arn
+              - !Sub "${ArchiveBucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  # ── 登入（Cognito）──────────────────────────────────────
+
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub "${AWS::StackName}-users"
+      # passkey 與 managed login 需要 Essentials 方案。
+      UserPoolTier: ESSENTIALS
+      UsernameAttributes:
+        - email
+      UsernameConfiguration:
+        CaseSensitive: false
+      AutoVerifiedAttributes:
+        - email
+      UserAttributeUpdateSettings:
+        AttributesRequireVerificationBeforeUpdate:
+          - email
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - Name: verified_email
+            Priority: 1
+      # 邀請制：只有管理員能建立帳號（Web 介面或 scripts/invite-user.sh）。
+      # 邀請信由 CustomMessageFunction 換成附上網址的內容；下方範本只在
+      # 它無法產生內容時使用。
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+        InviteMessageTemplate:
+          EmailSubject: X 媒體下載器邀請
+          EmailMessage: >-
+            你已受邀使用 X 媒體下載器。帳號：{username}，臨時密碼：{####}。
+            請開啟管理員提供的網址登入，首次登入時需要設定新密碼，
+            之後可以在網頁上設定 passkey。臨時密碼 7 天內有效。
+      VerificationMessageTemplate:
+        DefaultEmailOption: CONFIRM_WITH_CODE
+        EmailSubject: X 媒體下載器驗證碼
+        EmailMessage: 你的 X 媒體下載器驗證碼是 {####}。
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+          TemporaryPasswordValidityDays: 7
+        SignInPolicy:
+          AllowedFirstAuthFactors:
+            - PASSWORD
+            - WEB_AUTHN
+      # passkey 綁定在登入頁的網域上。不指定 WebAuthnRelyingPartyID：沒有
+      # Cognito 自訂網域時，預設就是這個 User Pool 的前綴網域
+      # （UserPoolDomain）。前綴網域要等 User Pool 建立後才存在，建立時直接
+      # 指定會被 Cognito 拒絕（RelyingPartyId cannot be reserved domain…）。
+      WebAuthnUserVerification: preferred
+
+  AdminGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      UserPoolId: !Ref UserPool
+      # 需與 serverless/api.py 的 ADMIN_GROUP 一致。
+      GroupName: admins
+      Description: 可以在 Web 介面邀請使用者的管理員。
+
+  UserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      UserPoolId: !Ref UserPool
+      Domain: !If
+        - UseDefaultAuthDomainPrefix
+        - !Sub "xmd-${AWS::AccountId}"
+        - !Ref AuthDomainPrefix
+      # 2 = 新版 managed login（支援 passkey 與品牌設定）。
+      ManagedLoginVersion: 2
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: !Sub "${AWS::StackName}-web"
+      # 瀏覽器端的公開 client：不產生 secret，以 PKCE 保護授權碼。
+      GenerateSecret: false
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows:
+        - code
+      AllowedOAuthScopes:
+        - openid
+        - email
+        # 讓使用者在登入頁管理自己的 passkey。
+        - aws.cognito.signin.user.admin
+      SupportedIdentityProviders:
+        - COGNITO
+      CallbackURLs: !If
+        - HasExtraCallbackUrl
+        - - !Sub "https://${Distribution.DomainName}/"
+          - !Ref ExtraCallbackUrl
+        - - !Sub "https://${Distribution.DomainName}/"
+      LogoutURLs: !If
+        - HasExtraCallbackUrl
+        - - !Sub "https://${Distribution.DomainName}/"
+          - !Ref ExtraCallbackUrl
+        - - !Sub "https://${Distribution.DomainName}/"
+      ExplicitAuthFlows:
+        # 選擇式登入（密碼或 passkey）。
+        - ALLOW_USER_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      # 登入最長維持 30 天；ID／access token 每小時以 refresh token 換新。
+      IdTokenValidity: 60
+      AccessTokenValidity: 60
+      RefreshTokenValidity: 30
+      TokenValidityUnits:
+        IdToken: minutes
+        AccessToken: minutes
+        RefreshToken: days
+      EnableTokenRevocation: true
+      PreventUserExistenceErrors: ENABLED
+
+  ManagedLoginBranding:
+    Type: AWS::Cognito::ManagedLoginBranding
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientId: !Ref UserPoolClient
+      UseCognitoProvidedValues: true
+
+  # 邀請信中的登入網址。UserPool 若直接參照 CloudFront 網址會造成循環相依
+  # （UserPool → CloudFront → API → UserPool），因此寫進 SSM 參數，
+  # 由 CustomMessageFunction 執行時讀取。
+  WebUrlParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/${AWS::StackName}/web-url"
+      Type: String
+      Description: X 媒體下載器的 Web 網址（寫在邀請信中）。
+      Value: !If
+        - HasExtraCallbackUrl
+        - !Ref ExtraCallbackUrl
+        - !Sub "https://${Distribution.DomainName}/"
+
+  CustomMessageFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+    Properties:
+      Description: 產生附上網址的邀請信，並記錄 Cognito 的寄信數量。
+      CodeUri: .
+      Handler: x_media_downloader.serverless.messages.handler
+      MemorySize: 256
+      # Cognito 最多等待 5 秒。
+      Timeout: 5
+      Environment:
+        Variables:
+          # 只寫參數名稱、不參照 WebUrlParameter，避免循環相依。
+          XMD_WEB_URL_PARAMETER: !Sub "/${AWS::StackName}/web-url"
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref UsageTable
+        - SSMParameterReadPolicy:
+            ParameterName: !Sub "${AWS::StackName}/web-url"
+      Events:
+        CognitoCustomMessage:
+          Type: Cognito
+          Properties:
+            UserPool: !Ref UserPool
+            Trigger: CustomMessage
+
+  InvitationSenderFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+    Properties:
+      Description: 每小時寄出已到寄送時間的排程邀請。
+      CodeUri: .
+      Handler: x_media_downloader.serverless.invitation_sender.handler
+      MemorySize: 256
+      Timeout: 300
+      Environment:
+        Variables:
+          XMD_USER_POOL_ID: !Ref UserPool
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref InvitationsTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref UsageTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - cognito-idp:AdminCreateUser
+                - cognito-idp:AdminGetUser
+              Resource: !GetAtt UserPool.Arn
+      # 失敗時不自動重試，交給下一次排程處理，避免重複寄信。
+      EventInvokeConfig:
+        MaximumRetryAttempts: 0
+      Events:
+        Hourly:
+          Type: Schedule
+          Properties:
+            # 每小時第 5 分鐘（UTC）執行；排到隔天的邀請會在台灣時間
+            # 零點後的第一次執行寄出。
+            Schedule: cron(5 * * * ? *)
+            Description: 寄出已到寄送時間的排程邀請
+
+  # ── API 與 Lambda ─────────────────────────────────────────
+
+  DownloaderApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: prod
+      EndpointConfiguration:
+        Type: REGIONAL
+      # 整個 API 共用的流量上限；每人每日的工作數量由 UsageTable 控管。
+      MethodSettings:
+        - ResourcePath: "/*"
+          HttpMethod: "*"
+          ThrottlingRateLimit: !Ref ApiRateLimit
+          ThrottlingBurstLimit: !Ref ApiBurstLimit
+      Auth:
+        DefaultAuthorizer: CognitoAuthorizer
+        Authorizers:
+          # 驗證 Authorization 標頭中的 Cognito ID token。
+          CognitoAuthorizer:
+            UserPoolArn: !GetAtt UserPool.Arn
+      GatewayResponses:
+        UNAUTHORIZED:
+          StatusCode: 401
+          ResponseTemplates:
+            application/json: '{"message": "請先登入"}'
+        THROTTLED:
+          StatusCode: 429
+          ResponseTemplates:
+            application/json: '{"message": "請求太頻繁，請稍後再試"}'
+        # API Gateway 自己回應的 403（例如路徑不存在），改成中文訊息。
+        MISSING_AUTHENTICATION_TOKEN:
+          StatusCode: 404
+          ResponseTemplates:
+            application/json: '{"message": "找不到此 API 路徑"}'
+        ACCESS_DENIED:
+          StatusCode: 403
+          ResponseTemplates:
+            application/json: '{"message": "沒有權限執行這個操作"}'
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+    Properties:
+      Description: 建立與查詢下載工作，以及管理後台。
+      CodeUri: .
+      Handler: x_media_downloader.serverless.api.handler
+      MemorySize: 256
+      # 一次邀請多位使用者時需要依序呼叫 Cognito；API Gateway 最多等 29 秒。
+      Timeout: 29
+      Environment:
+        Variables:
+          XMD_WORKER_FUNCTION: !Ref WorkerFunction
+          XMD_DAILY_JOB_LIMIT: !Ref DailyJobLimit
+          XMD_USER_POOL_ID: !Ref UserPool
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref JobsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref UsageTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref InvitationsTable
+        # 管理後台：邀請、管理使用者與登入憑證。
+        - Statement:
+            - Effect: Allow
+              Action:
+                - cognito-idp:AdminCreateUser
+                - cognito-idp:AdminGetUser
+                - cognito-idp:ListUsers
+                - cognito-idp:ListUsersInGroup
+                - cognito-idp:AdminListGroupsForUser
+                - cognito-idp:AdminEnableUser
+                - cognito-idp:AdminDisableUser
+                - cognito-idp:AdminAddUserToGroup
+                - cognito-idp:AdminRemoveUserFromGroup
+                - cognito-idp:AdminResetUserPassword
+                - cognito-idp:AdminUserGlobalSignOut
+              Resource: !GetAtt UserPool.Arn
+        # 管理後台：查看與更換 X API Bearer Token。
+        - Statement:
+            - Effect: Allow
+              Action:
+                - ssm:GetParameter
+                - ssm:PutParameter
+              Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${BearerTokenParameterName}"
+        # 簽發 presigned URL 的角色本身需要讀取權限。
+        - S3ReadPolicy:
+            BucketName: !Ref ArchiveBucket
+        - LambdaInvokePolicy:
+            FunctionName: !Ref WorkerFunction
+      Events:
+        CreateJob:
+          Type: Api
+          Properties:
+            RestApiId: !Ref DownloaderApi
+            Path: /api/jobs
+            Method: post
+        GetJob:
+          Type: Api
+          Properties:
+            RestApiId: !Ref DownloaderApi
+            Path: /api/jobs/{job_id}
+            Method: get
+        CreateSelection:
+          Type: Api
+          Properties:
+            RestApiId: !Ref DownloaderApi
+            Path: /api/jobs/{job_id}/selections
+            Method: post
+        GetSelection:
+          Type: Api
+          Properties:
+            RestApiId: !Ref DownloaderApi
+            Path: /api/jobs/{job_id}/selections/{selection_id}
+            Method: get
+        GetQuota:
+          Type: Api
+          Properties:
+            RestApiId: !Ref DownloaderApi
+            Path: /api/quota
+            Method: get
+        # 管理後台（限 admins 群組，由 API Lambda 檢查）。
+        AdminListInvitations:
+          Type: Api
+          Properties:
+            RestApiId: !Ref DownloaderApi
+            Path: /api/admin/invitations
+            Method: get
+        AdminCreateInvitations:
+          Type: Api
+          Properties:
+            RestApiId: !Ref DownloaderApi
+            Path: /api/admin/invitations
+            Method: post
+        AdminListUsers:
+          Type: Api
+          Properties:
+            RestApiId: !Ref DownloaderApi
+            Path: /api/admin/users
+            Method: get
+        AdminUserAction:
+          Type: Api
+          Properties:
+            RestApiId: !Ref DownloaderApi
+            Path: /api/admin/users/{user_id}/actions
+            Method: post
+        AdminUsage:
+          Type: Api
+          Properties:
+            RestApiId: !Ref DownloaderApi
+            Path: /api/admin/usage
+            Method: get
+        AdminGetCredential:
+          Type: Api
+          Properties:
+            RestApiId: !Ref DownloaderApi
+            Path: /api/admin/credentials/x-api
+            Method: get
+        AdminUpdateCredential:
+          Type: Api
+          Properties:
+            RestApiId: !Ref DownloaderApi
+            Path: /api/admin/credentials/x-api
+            Method: put
+
+  WorkerFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+    Properties:
+      Description: 取得推文並儲存媒體清單；使用者按下下載時再下載檔案並打包成 zip。
+      CodeUri: .
+      Handler: x_media_downloader.serverless.worker.handler
+      MemorySize: !Ref WorkerMemorySize
+      Timeout: 900
+      EphemeralStorage:
+        Size: !Ref WorkerEphemeralStorageSize
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref JobsTable
+        - S3WritePolicy:
+            BucketName: !Ref ArchiveBucket
+        # 按下下載時讀取媒體清單。
+        - S3ReadPolicy:
+            BucketName: !Ref ArchiveBucket
+        - SSMParameterReadPolicy:
+            ParameterName: !Ref BearerTokenParameterName
+      # 失敗時不自動重試，避免重複消耗 X API 額度；狀態由程式寫回。
+      EventInvokeConfig:
+        MaximumRetryAttempts: 0
+
+  # ── 靜態網頁（S3 + CloudFront）────────────────────────────
+
+  WebBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  WebOriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub "${AWS::StackName}-web"
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub "${AWS::StackName} web"
+        DefaultRootObject: index.html
+        HttpVersion: http2and3
+        PriceClass: PriceClass_200
+        Origins:
+          - Id: web
+            DomainName: !GetAtt WebBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt WebOriginAccessControl.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+          - Id: api
+            DomainName: !Sub "${DownloaderApi}.execute-api.${AWS::Region}.amazonaws.com"
+            OriginPath: /prod
+            CustomOriginConfig:
+              OriginProtocolPolicy: https-only
+              OriginSSLProtocols:
+                - TLSv1.2
+        DefaultCacheBehavior:
+          TargetOriginId: web
+          ViewerProtocolPolicy: redirect-to-https
+          Compress: true
+          # Managed-CachingOptimized
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+          # Managed-SecurityHeadersPolicy
+          ResponseHeadersPolicyId: 67f7725c-6f97-4210-82d7-5512b31e9d03
+        CacheBehaviors:
+          # /api/* 轉送到 API Gateway：同網域免 CORS，並轉送 Authorization
+          # 標頭；不快取回應，每個請求都由 Cognito authorizer 驗證。
+          - PathPattern: /api/*
+            TargetOriginId: api
+            ViewerProtocolPolicy: https-only
+            AllowedMethods:
+              - GET
+              - HEAD
+              - OPTIONS
+              - PUT
+              - PATCH
+              - POST
+              - DELETE
+            # Managed-CachingDisabled
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+            # Managed-AllViewerExceptHostHeader
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+
+  WebBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref WebBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowCloudFrontRead
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub "${WebBucket.Arn}/*"
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}"
+
+Outputs:
+  WebUrl:
+    Description: Web 介面網址。
+    Value: !Sub "https://${Distribution.DomainName}"
+  UserPoolId:
+    Description: Cognito User Pool ID（邀請使用者時使用）。
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Description: Web 登入使用的 Cognito app client ID。
+    Value: !Ref UserPoolClient
+  AuthDomain:
+    Description: Cognito managed login 的網址。
+    Value: !Sub
+      - "https://${Prefix}.auth.${AWS::Region}.amazoncognito.com"
+      - Prefix: !If
+          - UseDefaultAuthDomainPrefix
+          - !Sub "xmd-${AWS::AccountId}"
+          - !Ref AuthDomainPrefix
+  WebBucketName:
+    Description: 存放靜態網頁的 S3 bucket。
+    Value: !Ref WebBucket
+  DistributionId:
+    Description: CloudFront distribution ID。
+    Value: !Ref Distribution
+  ApiUrl:
+    Description: API Gateway 的直接網址（亦可經由 Web 網址的 /api 存取）。
+    Value: !Sub "https://${DownloaderApi}.execute-api.${AWS::Region}.amazonaws.com/prod"

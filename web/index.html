@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-Hant-TW" data-theme="light">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <!-- 登入 token 存在 localStorage，因此只允許載入本站的程式與樣式；Gallery 的縮圖來自 X 的 CDN。 -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://pbs.twimg.com; connect-src 'self' https://*.amazoncognito.com; object-src 'none'; base-uri 'none'; form-action 'self'">
+    <meta name="referrer" content="no-referrer">
+    <title>X 媒體下載器</title>
+    <script src="theme.js"></script>
+    <link rel="stylesheet" href="vendor/leokit/tokens.css">
+    <link rel="stylesheet" href="vendor/leokit/leokit.css">
+    <link rel="stylesheet" href="style.css">
+    <script src="vendor/leokit/leokit.iife.js" defer></script>
+    <script src="auth.js" defer></script>
+    <script src="common.js" defer></script>
+    <script src="admin.js" defer></script>
+    <script src="app.js" defer></script>
+  </head>
+  <body class="body">
+    <div id="app"></div>
+    <noscript>
+      <p class="noscript callout">這個頁面需要 JavaScript，請啟用後重新整理。</p>
+    </noscript>
+  </body>
+</html>
