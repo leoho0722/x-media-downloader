@@ -108,6 +108,8 @@ AWS 帳號由公司或他人管理時，請管理者提供有 `AdministratorAcce
 
 之後的登入方式：開啟 AWS access portal URL → 以第 3 步的使用者登入 → 展開帳號 → 按 **AdministratorAccess** 開啟主控台。不再使用 root。
 
+> IAM Identity Center 的使用者**只能從 AWS access portal URL 登入**（網址也在第 3 步的邀請信中）。一般的 AWS 主控台登入頁會要求輸入帳號 ID 或別名，那是給 IAM 使用者用的，Identity Center 的使用者名稱與密碼在那裡無法登入。帳號 ID（12 位數字）屬於 AWS 帳號而不是使用者，可以在 access portal 的帳號清單、主控台右上角的帳號選單，或以 `aws sts get-caller-identity` 查到。
+
 ### 選項 2：IAM 使用者
 
 1. 以 root 登入 AWS 主控台，開啟「IAM」→「Users」→「Create user」。
@@ -420,6 +422,7 @@ CD 使用的工具版本寫在 `.github/workflows/cd.yml`（SAM CLI、uv、各�
 | `aws sts get-caller-identity` 的 `Arn` 結尾是 `:root` | 正以 root 登入主控台。登出後改用第 4 節建立的身分。 |
 | 腳本出現 `... is not authorized to perform: <動作>` | 主控台身分的權限不足。確認 permission set 或 IAM 使用者附加了 `AdministratorAccess`。 |
 | 登入 AWS access portal 後看不到任何帳號 | 還沒把使用者與 permission set 指派到帳號，依第 4 節選項 1 的第 5 步指派。 |
+| 登入頁要求輸入帳號 ID（Account ID）或別名 | 開到的是 IAM 使用者的登入頁。IAM Identity Center 的使用者要從 AWS access portal URL 登入（第 4 節選項 1 第 6 步記下的網址，也在邀請信中）。 |
 
 ### 15.3 CloudFormation
 

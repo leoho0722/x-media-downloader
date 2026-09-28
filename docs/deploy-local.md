@@ -121,7 +121,9 @@ AWS 帳號由公司或他人管理時，請管理者提供有 `AdministratorAcce
    - **AWS access portal URL**（例如 `https://d-xxxxxxxxxx.awsapps.com/start`）
    - IAM Identity Center 所在的**區域**（第 1 步選的區域）
 
-之後以這個使用者操作，不再使用 root。
+之後以這個使用者操作，不再使用 root。需要進入 AWS 主控台時：開啟 AWS access portal URL → 以第 3 步的使用者登入 → 展開帳號 → 按 **AdministratorAccess**。
+
+> IAM Identity Center 的使用者**只能從 AWS access portal URL 登入**（網址也在第 3 步的邀請信中）。一般的 AWS 主控台登入頁會要求輸入帳號 ID 或別名，那是給 IAM 使用者用的，Identity Center 的使用者名稱與密碼在那裡無法登入。帳號 ID（12 位數字）屬於 AWS 帳號而不是使用者，可以在 access portal 的帳號清單、主控台右上角的帳號選單，或以 `aws sts get-caller-identity` 查到。
 
 ### 選項 2：IAM 使用者與存取金鑰
 
@@ -408,6 +410,7 @@ fields @timestamp, level, logger, message
 | `Token has expired and refresh failed`、`The SSO session associated with this profile has expired` | IAM Identity Center 的登入狀態過期。執行 `aws sso login`（Dev Container 中加上 `--use-device-code`）。 |
 | `aws configure sso` 在瀏覽器登入後，終端機一直停在等待 | 在 Dev Container 或遠端主機中執行，瀏覽器無法回到終端機。改用 `aws configure sso --use-device-code`。 |
 | 登入 AWS access portal 後看不到任何帳號 | 還沒把使用者與 permission set 指派到帳號，依第 4 節選項 1 的第 5 步指派。 |
+| 登入頁要求輸入帳號 ID（Account ID）或別名 | 開到的是 IAM 使用者的登入頁。IAM Identity Center 的使用者要從 AWS access portal URL 登入（第 4 節選項 1 第 6 步記下的網址，也在邀請信中）。 |
 | 執行腳本或部署時出現 `... is not authorized to perform: <動作>` | 第 4 節建立的身分權限不足。確認 permission set 或 IAM 使用者附加了 `AdministratorAccess`。 |
 | `aws sts get-caller-identity` 的 `Arn` 結尾是 `:root` | 正在使用 root 的存取金鑰。改用第 4 節建立的身分，並到 root 的「Security credentials」刪除 root 的存取金鑰。 |
 
