@@ -96,9 +96,10 @@ AWS 帳號由公司或他人管理時，請管理者提供有 `AdministratorAcce
 
 ### 選項 1：IAM Identity Center（建議）
 
-1. 以 root 登入 AWS 主控台，右上角先切換到第 3 節選的區域。IAM Identity Center 會在目前的區域啟用，之後無法搬到其他區域。
+1. 以 root 登入 AWS 主控台，右上角先切換到第 3 節選的區域。IAM Identity Center 會以目前的區域作為主要區域，之後無法更換。
 2. 搜尋並開啟「IAM Identity Center」→「Enable」，選擇**搭配 AWS Organizations 啟用**（organization instance）。帳號還沒有 organization 時，AWS 會以這個帳號建立一個（這個帳號成為 management account，不另外收費）。
    - **不要選「account instance」**：account instance 沒有 permission set，無法用來登入 AWS 帳號。
+   - 執行個體設定選「**單一區域執行個體**」（single-Region instance）。「多區域執行個體」會另外建立客戶管理的 KMS 多區域金鑰（主要金鑰與複本各每月 1 美元），並把 IAM Identity Center 複寫到另一個區域，讓主要區域故障時仍能登入 AWS 帳號。這個身分只用在部署與維運，服務的使用者以 Cognito 登入，不受影響；主要區域故障時也可以改用 root 登入。之後真的需要時，可以再複寫到其他區域。
    - AWS Organizations 會寄驗證信到帳號的電子郵件，連結 24 小時內有效，請點選完成驗證。
 3. 左側「Users」→「Add user」：填使用者名稱、電子郵件與姓名，密碼選「Send an email to this user with password setup instructions」→「Next」（不需要加入群組）→「Add user」。收到邀請信後按「Accept invitation」設定密碼，並依畫面指示註冊 MFA 裝置。
 4. 左側「Permission sets」→「Create permission set」→「Predefined permission set」→ 選 **AdministratorAccess** →「Next」→ 其餘維持預設 →「Create」。
