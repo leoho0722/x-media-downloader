@@ -190,3 +190,37 @@ def test_passkey_route_requires_login(resources: dict[str, Any]) -> None:
     # 沒有自己的 Auth 設定，套用 API 預設的 Cognito authorizer。
     assert "Auth" not in event
     assert auth["DefaultAuthorizer"] == "CognitoAuthorizer"
+
+
+def test_only_invitation_requests_skip_login(
+    resources: dict[str, Any],
+) -> None:
+    events = resources["ApiFunction"]["Properties"]["Events"]
+    public = {
+        (event["Properties"]["Path"], event["Properties"]["Method"])
+        for event in events.values()
+        if "Auth" in event["Properties"]
+    }
+
+    assert public == {("/api/invitation-requests", "post")}
+    [event] = [
+        event["Properties"]
+        for event in events.values()
+        if event["Properties"]["Path"] == "/api/invitation-requests"
+    ]
+    assert event["Auth"] == {"Authorizer": "NONE"}
+
+
+def test_invitation_request_limits_reach_api_function(
+    resources: dict[str, Any],
+) -> None:
+    variables = resources["ApiFunction"]["Properties"]["Environment"][
+        "Variables"
+    ]
+
+    assert variables["XMD_INVITATION_REQUESTS_PER_IP_PER_HOUR"] == {
+        "Ref": "InvitationRequestsPerIpPerHour"
+    }
+    assert variables["XMD_INVITATION_REQUEST_DAILY_LIMIT"] == {
+        "Ref": "InvitationRequestDailyLimit"
+    }

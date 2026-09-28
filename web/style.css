@@ -98,6 +98,19 @@ body {
 }
 
 /* 電子郵件可能很長：在窄螢幕上截斷，避免擠掉登出按鈕。 */
+/* 表格中同一列的多個操作按鈕。 */
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-4);
+}
+
+/* 頁首標題右側的版本號。 */
+.app-version {
+  color: var(--text-secondary);
+  vertical-align: baseline;
+}
+
 .account {
   min-width: 0;
   max-width: 40vw;

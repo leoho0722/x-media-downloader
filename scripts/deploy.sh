@@ -27,11 +27,15 @@ stack_output() {
 web_bucket="$(stack_output WebBucketName)"
 distribution_id="$(stack_output DistributionId)"
 
-# 產生 Web 登入需要的 Cognito 設定（不含任何祕密，可公開）。
+# 網頁頁首顯示的版本，取自 pyproject.toml（只讀取，不會更新 uv.lock）。
+version="$(uv version --short --offline)"
+
+# 產生 Web 登入需要的 Cognito 設定與版本（不含任何祕密，可公開）。
 cat >web/config.json <<JSON
 {
   "authDomain": "$(stack_output AuthDomain)",
-  "clientId": "$(stack_output UserPoolClientId)"
+  "clientId": "$(stack_output UserPoolClientId)",
+  "version": "${version}"
 }
 JSON
 

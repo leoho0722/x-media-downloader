@@ -48,6 +48,18 @@ class ServerlessSettings(Settings):
     隔天寄送。
     """
 
+    invitation_requests_per_ip_per_hour: int = Field(default=3, ge=1)
+    """同一個 IP 每小時可以申請邀請的次數。
+
+    環境變數為 ``XMD_INVITATION_REQUESTS_PER_IP_PER_HOUR``。
+    """
+
+    invitation_request_daily_limit: int = Field(default=20, ge=1)
+    """整個服務每天可以接受的邀請申請數量。
+
+    環境變數為 ``XMD_INVITATION_REQUEST_DAILY_LIMIT``。
+    """
+
     user_pool_id: str | None = None
     """Cognito User Pool ID（``XMD_USER_POOL_ID``）。
 

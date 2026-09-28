@@ -4,6 +4,22 @@
 
 格式參考 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，版本號遵循 [Semantic Versioning](https://semver.org/)，對應的 Git tag 為 `release-v<版本>`。
 
+## [0.2.0] - 2026-09-28
+
+### 新增
+
+- Web：頁首標題右側以小字顯示版本號（例如 `v0.2.0`）。`scripts/deploy.sh` 以 `uv version --short --offline` 讀取 `pyproject.toml` 的版本，寫進 `web/config.json` 的 `version`；沒有或格式不正確時不顯示
+- 使用者可以在登入畫面申請邀請，由管理員核准後才寄出邀請信
+  - API：`POST /api/invitation-requests`（**不需要登入**，template 中唯一的 `Auth: Authorizer: NONE`），body 為 `{"email": "..."}`，回應 `202` 與固定的訊息，不透露電子郵件是否已有帳號或已經申請過；格式不正確回應 `400`
+  - 防濫用：同一個 IP 每小時的申請次數（`InvitationRequestsPerIpPerHour`，預設 3）與整個服務每天的新申請數量（`InvitationRequestDailyLimit`，預設 20）有上限，超過回應 `429`。計數存在每日用量資料表，以條件式更新避免超過上限；IP 只保存雜湊值，2 小時後由 TTL 刪除。IP 取自 CloudFront 附加在 `X-Forwarded-For` 的值
+  - 申請以新的狀態 `requested`（待核准）存在邀請資料表；已有帳號、已經申請過或已有邀請紀錄的電子郵件不會重複建立，也不用掉每日名額
+  - 管理 API：`POST /api/admin/invitations/reject` 拒絕申請（狀態 `rejected`，保留 30 天，這段期間同一個電子郵件再申請不會列出）；核准沿用 `POST /api/admin/invitations`，寄信額度用完時照常排到隔天
+  - Web：登入畫面新增「申請邀請」對話框；管理後台的「邀請管理」新增「待核准」統計卡、「待核准」與「已拒絕」篩選，以及「核准」「拒絕」按鈕（拒絕前會先確認）；「邀請者」欄改為「處理者」
+
+### 變更
+
+- API Lambda 新增環境變數 `XMD_INVITATION_REQUESTS_PER_IP_PER_HOUR`、`XMD_INVITATION_REQUEST_DAILY_LIMIT`；不需要新的 IAM 權限（沿用既有的 DynamoDB 與 `cognito-idp:AdminGetUser`），CD 也不需要重新執行 bootstrap
+
 ## [0.1.1] - 2026-09-28
 
 ### 新增
@@ -68,5 +84,6 @@
 - uv、ruff、pytest（respx、moto）與 Dev Container
 - CI：ruff、pytest、cfn-lint、actionlint、shellcheck 與 Web 的 JavaScript 語法檢查
 
+[0.2.0]: https://github.com/leoho0722/x-media-downloader/releases/tag/release-v0.2.0
 [0.1.1]: https://github.com/leoho0722/x-media-downloader/releases/tag/release-v0.1.1
 [0.1.0]: https://github.com/leoho0722/x-media-downloader/releases/tag/release-v0.1.0

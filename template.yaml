@@ -44,6 +44,18 @@ Parameters:
       Cognito 每天可以寄出的信件數量（內建寄信功能每個 AWS 帳號每天 50 封，
       邀請信、驗證碼與忘記密碼的信都算在內）；超過的邀請排到隔天寄送。
       調低可保留額度給忘記密碼等信件。
+  InvitationRequestsPerIpPerHour:
+    Type: Number
+    Default: 3
+    MinValue: 1
+    Description: >-
+      同一個 IP 每小時可以在登入畫面申請邀請的次數（不需要登入的 API）。
+  InvitationRequestDailyLimit:
+    Type: Number
+    Default: 20
+    MinValue: 1
+    Description: >-
+      整個服務每天可以接受的邀請申請數量；申請由管理員核准後才寄出邀請信。
   ApiRateLimit:
     Type: Number
     Default: 5
@@ -473,6 +485,8 @@ Resources:
           XMD_WORKER_FUNCTION: !Ref WorkerFunction
           XMD_DAILY_JOB_LIMIT: !Ref DailyJobLimit
           XMD_USER_POOL_ID: !Ref UserPool
+          XMD_INVITATION_REQUESTS_PER_IP_PER_HOUR: !Ref InvitationRequestsPerIpPerHour
+          XMD_INVITATION_REQUEST_DAILY_LIMIT: !Ref InvitationRequestDailyLimit
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref JobsTable
@@ -560,6 +574,22 @@ Resources:
             RestApiId: !Ref DownloaderApi
             Path: /api/admin/invitations
             Method: post
+        AdminRejectInvitations:
+          Type: Api
+          Properties:
+            RestApiId: !Ref DownloaderApi
+            Path: /api/admin/invitations/reject
+            Method: post
+        # 使用者在登入畫面申請邀請：唯一不需要登入的 API。防濫用的上限由
+        # API Lambda 檢查（見 InvitationRequestsPerIpPerHour 等參數）。
+        RequestInvitation:
+          Type: Api
+          Properties:
+            RestApiId: !Ref DownloaderApi
+            Path: /api/invitation-requests
+            Method: post
+            Auth:
+              Authorizer: NONE
         AdminListUsers:
           Type: Api
           Properties:

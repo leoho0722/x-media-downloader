@@ -21,6 +21,9 @@ const PKCE_STORAGE_KEY = "xmd.pkce";
 /** 向 Cognito 要求的 OAuth scope；最後一個讓使用者能在登入頁新增 Passkey。 */
 const OAUTH_SCOPES = "openid email aws.cognito.signin.user.admin";
 
+/** 設定檔中版本號的格式（例如 `0.2.0`）；不符合時不顯示。 */
+const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:[-+.][0-9A-Za-z.-]+)?$/;
+
 /** Cognito 登入頁使用的語言。 */
 const LOGIN_LANGUAGE = "zh-TW";
 
@@ -137,13 +140,19 @@ function safeJwtPayload(token) {
 /** Cognito 登入狀態與 token 管理。 */
 class CognitoAuth {
   /**
-   * @param {{authDomain: string, clientId: string}} config 登入設定。
+   * @param {{authDomain: string, clientId: string, version?: string}} config
+   *   登入設定與網站版本。
    * @param {string} redirectUri 登入、登出後導回的網址，需與 app client
    *   設定的 callback URL 完全一致。
    */
   constructor(config, redirectUri) {
     /** Cognito managed login 的網址（不含結尾的 `/`）。 */
     this.domain = config.authDomain.replace(/\/+$/, "");
+    /** 部署時寫入設定檔的網站版本；沒有或格式不正確時為空字串。 */
+    this.version =
+      typeof config.version === "string" && VERSION_PATTERN.test(config.version)
+        ? config.version
+        : "";
     /** Cognito app client ID。 */
     this.clientId = config.clientId;
     /** 登入、登出後導回的網址。 */

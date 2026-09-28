@@ -1,5 +1,9 @@
 """邀請使用者：建立 Cognito 帳號並寄出邀請信。
 
+邀請由管理員發出；使用者也可以在網頁申請（見 :mod:`invitation_requests`），
+申請以「待核准」的狀態存在同一個資料表，管理員核准後才寄出、拒絕則標示為
+「已拒絕」。
+
 Cognito 內建的寄信功能每天有寄送上限。寄信前先確認今天的額度，額度用完時
 把邀請排到隔天（配額時區的零點之後）寄送，由排程 Lambda 每小時寄出到期的
 邀請；Cognito 回報額度已用完時（例如與本地計數的換日時間不同），一小時後
@@ -64,6 +68,12 @@ class InvitationStatus(StrEnum):
     FAILED = "failed"
     """無法寄出，需要管理員確認後重新寄送。"""
 
+    REQUESTED = "requested"
+    """使用者在網頁申請，等待管理員核准。"""
+
+    REJECTED = "rejected"
+    """管理員拒絕了申請；紀錄保留期間，同一個電子郵件再申請不會列出。"""
+
 
 @dataclass(frozen=True, slots=True)
 class Invitation:
@@ -76,10 +86,10 @@ class Invitation:
     """目前狀態。"""
 
     invited_by: str
-    """發出邀請的管理員。"""
+    """發出邀請或處理申請的管理員；使用者申請、還沒處理時為空字串。"""
 
     created_at: datetime
-    """發出邀請的時間（UTC）。"""
+    """發出邀請（或使用者申請）的時間（UTC）。"""
 
     updated_at: datetime
     """最後更新時間（UTC）。"""
@@ -321,6 +331,35 @@ class InvitationService:
     def recent(self, limit: int = 100) -> list[Invitation]:
         """回傳最近更新的邀請（新的在前）。"""
         return self._repository.list_recent(limit)
+
+    def reject(
+        self, emails: Sequence[str], *, rejected_by: str
+    ) -> list[Invitation]:
+        """拒絕使用者的申請；不是「待核准」的電子郵件會略過。
+
+        拒絕的紀錄保留 :data:`INVITATION_RETENTION`，這段期間同一個電子郵件
+        再申請不會列出；管理員仍然可以直接邀請。
+        """
+        now = self._clock()
+        rejected = []
+        for email in emails:
+            invitation = self._repository.get(email)
+            if (
+                invitation is None
+                or invitation.status is not InvitationStatus.REQUESTED
+            ):
+                continue
+            invitation = replace(
+                invitation,
+                status=InvitationStatus.REJECTED,
+                invited_by=rejected_by,
+                updated_at=now,
+                expires_at=now + INVITATION_RETENTION,
+            )
+            self._repository.save(invitation)
+            rejected.append(invitation)
+            logger.info("已拒絕邀請申請", email=email)
+        return rejected
 
     def email_quota(self) -> Quota:
         """回傳今天的寄信額度狀態。"""

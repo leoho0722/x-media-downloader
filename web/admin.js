@@ -39,19 +39,23 @@ const ADMIN_SECTIONS = [
 
 /** 各種邀請狀態對應的 Badge。 */
 const INVITATION_BADGES = {
+  requested: { label: "待核准", tone: "brand", icon: "bell" },
   sent: { label: "已寄出", tone: "success", icon: "check" },
   queued: { label: "排程中", tone: "warning", icon: "clock" },
   exists: { label: "已有帳號", tone: "neutral", icon: "user" },
   failed: { label: "失敗", tone: "danger", icon: "alert" },
+  rejected: { label: "已拒絕", tone: "neutral", icon: "close" },
 };
 
 /** 邀請清單的篩選條件。 */
 const INVITATION_FILTERS = [
   { value: "all", label: "全部" },
+  { value: "requested", label: "待核准" },
   { value: "sent", label: "已寄出" },
   { value: "queued", label: "排程中" },
   { value: "exists", label: "已有帳號" },
   { value: "failed", label: "失敗" },
+  { value: "rejected", label: "已拒絕" },
 ];
 
 /** Cognito 帳號狀態的中文說明。 */
@@ -347,6 +351,10 @@ function emailQuotaCard(quota) {
  */
 function invitationDetail(invitation) {
   switch (invitation.status) {
+    case "requested":
+      return `${formatTime(invitation.created_at)} 在網頁申請`;
+    case "rejected":
+      return "30 天內再申請不會列出";
     case "sent":
       return `${formatTime(invitation.sent_at)} 寄出`;
     case "queued":
@@ -371,6 +379,12 @@ function renderInvitationsSection() {
     .sort()[0];
   const stats = LK.h("div", { class: "stat-grid" }, [
     emailQuotaCard(admin.emailQuota),
+    statCard({
+      id: "stat-requested",
+      label: "待核准",
+      value: String(count("requested")),
+      note: count("requested") ? "可在下方核准或拒絕" : "沒有等待核准的申請",
+    }),
     statCard({
       id: "stat-sent",
       label: "已寄出",
@@ -400,7 +414,7 @@ function renderInvitationsSection() {
           LK.EmptyState({
             icon: "inbox",
             title: "還沒有邀請",
-            body: "寄出邀請後，寄送狀態會列在這裡；紀錄保留 30 天。",
+            body: "寄出的邀請與使用者在登入畫面送出的申請會列在這裡；紀錄保留 30 天。",
             actions: [invite],
           }),
         ],
@@ -441,7 +455,7 @@ function renderInvitationsSection() {
           { key: "email", label: "電子郵件" },
           { key: "status", label: "狀態" },
           { key: "detail", label: "說明" },
-          { key: "invitedBy", label: "邀請者" },
+          { key: "invitedBy", label: "處理者" },
           {
             key: "updated",
             label: "最後更新",
@@ -460,24 +474,54 @@ function renderInvitationsSection() {
           email: item.email,
           status: LK.Badge(INVITATION_BADGES[item.status] ?? INVITATION_BADGES.failed),
           detail: invitationDetail(item),
-          invitedBy: item.invited_by,
+          // 使用者自己申請、還沒處理時沒有處理者。
+          invitedBy: item.invited_by || "—",
           updated: formatTime(item.updated_at),
-          // 已寄出的可重寄（例如臨時密碼過期）；失敗的可再試一次。
-          actions:
-            item.status === "sent" || item.status === "failed"
-              ? LK.Button({
-                  label: "重新寄送",
-                  variant: "plain",
-                  size: "sm",
-                  ariaLabel: `重新寄送邀請給 ${item.email}`,
-                  onClick: () => resendInvitation(item.email),
-                })
-              : "",
+          actions: invitationActions(item),
         })),
       })
     : LK.h("p", { class: "section-sub callout", text: "沒有符合條件的邀請。" });
   table.id = "invitations-table";
   admin.content.replaceChildren(stats, filters, table);
+}
+
+/**
+ * 建立一筆邀請的操作按鈕。
+ *
+ * 待核准的申請可以核准（寄出邀請）或拒絕；已寄出的可重寄（例如臨時密碼
+ * 過期），失敗的可再試一次。
+ * @param {any} item API 回傳的邀請。
+ * @returns {HTMLElement | string}
+ */
+function invitationActions(item) {
+  if (item.status === "requested") {
+    return LK.h("div", { class: "row-actions" }, [
+      LK.Button({
+        label: "核准",
+        variant: "secondary",
+        size: "sm",
+        ariaLabel: `核准 ${item.email} 的申請並寄出邀請`,
+        onClick: () => approveRequest(item.email),
+      }),
+      LK.Button({
+        label: "拒絕",
+        variant: "plain",
+        size: "sm",
+        ariaLabel: `拒絕 ${item.email} 的申請`,
+        onClick: () => rejectRequest(item.email),
+      }),
+    ]);
+  }
+  if (item.status === "sent" || item.status === "failed") {
+    return LK.Button({
+      label: "重新寄送",
+      variant: "plain",
+      size: "sm",
+      ariaLabel: `重新寄送邀請給 ${item.email}`,
+      onClick: () => resendInvitation(item.email),
+    });
+  }
+  return "";
 }
 
 /**
@@ -616,6 +660,39 @@ async function resendInvitation(email) {
       emails: [email],
     });
     announceAdminResult(inviteSummary(data.invitations ?? []));
+    await loadAdminSection();
+  } catch (error) {
+    showAdminActionError(error);
+  }
+}
+
+/**
+ * 核准使用者的申請：寄出邀請（今天的寄信額度用完時排到隔天）。
+ * @param {string} email 電子郵件。
+ */
+async function approveRequest(email) {
+  await resendInvitation(email);
+}
+
+/**
+ * 確認後拒絕使用者的申請。
+ * @param {string} email 電子郵件。
+ */
+async function rejectRequest(email) {
+  const confirmed = await confirmDialog({
+    title: "拒絕這個申請？",
+    body: `不會寄信通知 ${email}；30 天內同一個電子郵件再申請不會列出，但你仍然可以直接邀請。`,
+    confirmLabel: "拒絕",
+    destructive: true,
+  });
+  if (!confirmed) {
+    return;
+  }
+  try {
+    await callApi("POST", `${ADMIN_API}/invitations/reject`, {
+      emails: [email],
+    });
+    announceAdminResult({ tone: "success", message: `已拒絕 ${email} 的申請。` });
     await loadAdminSection();
   } catch (error) {
     showAdminActionError(error);

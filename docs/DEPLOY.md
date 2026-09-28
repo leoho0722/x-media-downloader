@@ -37,7 +37,7 @@ GitHub Actions 自動部署另外會建立 stack `xmd-github-cd`（GitHub OIDC p
 兩種方式共通的做法：
 
 - **X API 憑證**：部署的服務使用 X Developer Console 中 **Prod** App 的 Bearer Token，加密存放在 SSM Parameter Store，不會放進 GitHub、程式碼或 Lambda 環境變數；本機以 CLI 測試時使用 Dev App（見 [README](../README.md#第一版cli)）。
-- **使用者**：採邀請制。第一位管理員以腳本建立，之後在 Web 的「管理後台 → 邀請管理」邀請其他人。
+- **使用者**：採邀請制。第一位管理員以腳本建立，之後在 Web 的「管理後台 → 邀請管理」邀請其他人；使用者也可以在登入畫面申請，由管理員核准後寄出邀請信。
 - **部署參數**：`template.yaml` 的參數（每日工作上限、寄信額度等）見 [README 的參數表](../README.md#部署參數)。覆寫時只會改列出的參數，沒有列出的參數沿用上一次部署的值。
 
 ## 從本地部署改用 GitHub Actions

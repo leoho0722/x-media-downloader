@@ -17,6 +17,12 @@ from x_media_downloader.serverless.archive import ArchiveStore
 from x_media_downloader.serverless.aws import S3_CONFIG
 from x_media_downloader.serverless.config import ServerlessSettings
 from x_media_downloader.serverless.credentials import BearerTokenStore
+from x_media_downloader.serverless.invitation_requests import (
+    CognitoAccounts,
+    InvitationRequestService,
+    RequestLimiter,
+    RequestLimits,
+)
 from x_media_downloader.serverless.invitations import (
     InvitationRepository,
     InvitationService,
@@ -60,6 +66,9 @@ TOKEN_PARAMETER = "/x-media-downloader/x-api-bearer-token"
 
 ACCESS_TOKEN = "access-token-of-user-1"
 """``USER`` 的 access token（假值）。"""
+
+REQUEST_LIMITS = RequestLimits(per_ip_per_hour=3, daily=5)
+"""測試用的邀請申請上限。"""
 
 NOW = datetime(2026, 9, 27, 12, 0, tzinfo=UTC)
 """測試使用的固定時間。"""
@@ -500,6 +509,30 @@ def user_directory(
 
 
 @pytest.fixture
+def request_limiter(usage_table: Any, clock: FakeClock) -> RequestLimiter:
+    """回傳使用 moto 資料表的邀請申請計數（上限見 ``REQUEST_LIMITS``）。"""
+    return RequestLimiter(
+        usage_table, REQUEST_LIMITS, timezone=TAIPEI, clock=clock
+    )
+
+
+@pytest.fixture
+def invitation_request_service(
+    invitation_repository: InvitationRepository,
+    cognito_idp: FakeCognitoIdp,
+    request_limiter: RequestLimiter,
+    clock: FakeClock,
+) -> InvitationRequestService:
+    """回傳以假 Cognito client 查詢帳號的邀請申請服務。"""
+    return InvitationRequestService(
+        invitation_repository,
+        CognitoAccounts(cognito_idp, USER_POOL_ID),
+        request_limiter,
+        clock=clock,
+    )
+
+
+@pytest.fixture
 def passkey_directory(cognito_idp: FakeCognitoIdp) -> PasskeyDirectory:
     """回傳使用假 Cognito client 的 Passkey 查詢元件。
 
@@ -546,6 +579,7 @@ def dependencies(
     archives: ArchiveStore,
     launcher: FakeLauncher,
     passkey_directory: PasskeyDirectory,
+    invitation_request_service: InvitationRequestService,
     clock: FakeClock,
 ) -> ApiDependencies:
     """回傳以 moto 與假元件組成的 API 相依元件。"""
@@ -557,5 +591,6 @@ def dependencies(
         archives=archives,
         launcher=launcher,
         passkeys=passkey_directory,
+        invitation_requests=invitation_request_service,
         clock=clock,
     )

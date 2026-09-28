@@ -13,6 +13,9 @@ const QUOTA_API = "/api/quota";
 /** 查詢使用者是否已經有 Passkey 的 API 路徑。 */
 const PASSKEYS_API = "/api/passkeys";
 
+/** 申請邀請的 API 路徑（不需要登入）。 */
+const INVITATION_REQUESTS_API = "/api/invitation-requests";
+
 /** 登入、登出後導回的網址；需與 Cognito app client 的 callback URL 一致。 */
 const REDIRECT_URI = `${window.location.origin}/`;
 
@@ -839,17 +842,24 @@ function showSignedOut(message) {
     },
   });
   signIn.id = "sign-in";
+  const requestInvitation = LK.Button({
+    label: "申請邀請",
+    variant: "secondary",
+    onClick: openRequestDialog,
+  });
+  requestInvitation.id = "request-invitation";
   const card = LK.Card({
     children: [
       LK.EmptyState({
         icon: "user",
         title: "登入後開始下載",
-        body: "這是邀請制服務，請使用邀請信上的電子郵件登入；可以使用密碼或 Passkey。",
-        actions: [signIn],
+        body: "這是邀請制服務，請使用邀請信上的電子郵件登入；可以使用密碼或 Passkey。還沒有帳號的話可以申請邀請，管理員核准後會寄出邀請信。",
+        actions: [signIn, requestInvitation],
       }),
     ],
   });
-  const children = [];
+  const children = [signedOutBanner];
+  showBanner(signedOutBanner, null);
   if (message) {
     children.push(
       LK.Banner({ tone: "warning", icon: "info", message: sentence(message) }),
@@ -857,6 +867,98 @@ function showSignedOut(message) {
   }
   shell.main.replaceChildren(...children, card);
   applyTheme();
+}
+
+/** 登入畫面上方的提示位置（例如申請已送出）。 */
+const signedOutBanner = LK.h("div", {
+  id: "signed-out-banner",
+  class: "form-banner",
+});
+
+/**
+ * 驗證申請邀請的電子郵件，有錯誤時在欄位上顯示。
+ * @param {FieldSlot} field 電子郵件欄位。
+ * @returns {null | string} 小寫的電子郵件；有錯誤時為 `null`。
+ */
+function validateRequestEmail(field) {
+  const email = field.value.trim().toLowerCase();
+  let error = "";
+  if (!email) {
+    error = "還沒有輸入電子郵件。";
+  } else if (!EMAIL_PATTERN.test(email)) {
+    error = "這不是有效的電子郵件，請再確認一次。";
+  }
+  field.setError(error);
+  if (error) {
+    field.input.focus();
+    return null;
+  }
+  return email;
+}
+
+/** 開啟「申請邀請」對話框（不需要登入）。 */
+function openRequestDialog() {
+  const field = new FieldSlot({
+    id: "request-email",
+    label: "電子郵件",
+    type: "email",
+    placeholder: "例：you@example.com",
+    help: "管理員核准後，邀請信會寄到這個電子郵件。",
+  });
+  const submit = LK.Button({ label: "送出申請", type: "submit" });
+  submit.id = "request-submit";
+  const cancel = LK.Button({
+    label: "取消",
+    variant: "secondary",
+    onClick: () => dialog.close(),
+  });
+  const { dialog, form, banner } = formDialog({
+    id: "request-form",
+    title: "申請邀請",
+    body: "送出後由管理員確認；核准後會寄出附上臨時密碼與登入網址的邀請信。",
+    fields: [field.element],
+    actions: [cancel, submit],
+  });
+  field.input.focus();
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (isButtonBusy(submit)) {
+      return;
+    }
+    showBanner(banner, null);
+    const email = validateRequestEmail(field);
+    if (email === null) {
+      return;
+    }
+    setButtonBusy(submit, true, "送出申請");
+    try {
+      const data = await callPublicApi("POST", INVITATION_REQUESTS_API, {
+        email,
+      });
+      dialog.close();
+      showBanner(
+        signedOutBanner,
+        {
+          tone: "success",
+          title: "已送出申請",
+          message: sentence(data?.message ?? "管理員核准後會寄出邀請信"),
+        },
+        true,
+      );
+      shell.announcer.textContent = "已送出申請";
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 400) {
+        field.setError(sentence(error.message));
+        field.input.focus();
+      } else {
+        const tone =
+          error instanceof ApiError && error.status === 429 ? "warning" : "danger";
+        showBanner(banner, { tone, message: describeError(error) });
+      }
+    } finally {
+      setButtonBusy(submit, false, "送出申請");
+    }
+  });
 }
 
 /**

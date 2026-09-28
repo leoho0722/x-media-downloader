@@ -329,6 +329,8 @@ scripts/deploy.sh --parameter-overrides "AuthDomainPrefix=my-xmd DailyJobLimit=3
 
 之後的使用者請在「管理後台 → 邀請管理 → 新增邀請」邀請。每天可寄出的信件數量有上限（預設 50 封），超過時邀請會自動排到隔天寄出。
 
+使用者也可以在 Web 的登入畫面按「申請邀請」自行申請。申請會以「待核准」列在「管理後台 → 邀請管理」，按「核准」才會寄出邀請信，按「拒絕」則不寄信。同一個 IP 每小時最多申請 3 次、每天最多接受 20 件申請，可用部署參數 `InvitationRequestsPerIpPerHour`、`InvitationRequestDailyLimit` 調整（見 [README 的參數表](../README.md#部署參數)）。
+
 如果第 7 節沒有先存入 Bearer Token，現在到「管理後台 → 憑證管理」按「設定 token」輸入。
 
 ---
@@ -447,7 +449,8 @@ aws cloudformation describe-stack-events \
 | 下載工作失敗，訊息含 `HTTP 429` | 超過 X API 方案的速率或用量限制，稍後再試或調整方案。 |
 | 部分檔案「無法下載」 | 推文在建立工作後被刪除或設為不公開，其餘檔案仍會打包。 |
 | 查詢工作時出現「媒體清單已過期」 | 超過保留天數（`ArchiveRetentionDays`，預設 1 天），請重新建立下載工作。 |
-| 收不到邀請信 | 檢查垃圾郵件；到「管理後台 → 邀請管理」確認是否因每日寄信額度用完而排程到隔天。 |
+| 收不到邀請信 | 檢查垃圾郵件；到「管理後台 → 邀請管理」確認是否因每日寄信額度用完而排程到隔天。自己在登入畫面申請的，要等管理員核准後才會寄出。 |
+| 申請邀請時出現「申請次數太多」或「今天的申請名額已滿」 | 同一個 IP 每小時與整個服務每天的申請數量有上限（`InvitationRequestsPerIpPerHour`、`InvitationRequestDailyLimit`）。稍後再試，或由管理員直接邀請。 |
 | 無法新增 Passkey | Passkey 綁定在 Cognito 的登入網域；請使用支援 Passkey 的瀏覽器與裝置，並從 Web 介面的「新增 Passkey」進入。 |
 
 ---

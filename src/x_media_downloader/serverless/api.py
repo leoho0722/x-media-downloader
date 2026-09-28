@@ -17,9 +17,12 @@
   ``X-Cognito-Access-Token`` 標頭帶入使用者的 access token（見
   :mod:`passkeys`），回應為 ``{"registered": true}``。
 - ``/api/admin/*``：管理後台（限管理員，見 :mod:`admin_api`）。
+- ``POST /api/invitation-requests``：申請邀請，body 為
+  ``{"email": "someone@example.com"}``；**不需要登入**（見
+  :mod:`invitation_requests`），管理員核准後才寄出邀請信。
 
-登入驗證由 API Gateway 的 Cognito authorizer 處理，使用者身分從
-``requestContext.authorizer.claims`` 取得；每人只能查詢自己的工作，
+除了申請邀請，登入驗證由 API Gateway 的 Cognito authorizer 處理，使用者
+身分從 ``requestContext.authorizer.claims`` 取得；每人只能查詢自己的工作，
 且每日可建立的工作數量有上限。屬於 ``admins`` 群組的使用者是管理員。
 """
 
@@ -47,6 +50,7 @@ from x_media_downloader.serverless.apigw import (
     BadRequestError,
     Response,
     claims,
+    client_ip,
     header,
     json_body,
     json_response,
@@ -55,6 +59,15 @@ from x_media_downloader.serverless.apigw import (
 )
 from x_media_downloader.serverless.archive import ArchiveStore
 from x_media_downloader.serverless.config import ServerlessSettings
+from x_media_downloader.serverless.invitation_requests import (
+    DailyLimitError,
+    InvitationRequestService,
+    TooManyRequestsError,
+)
+from x_media_downloader.serverless.invitations import (
+    EMAIL_PATTERN,
+    normalize_email,
+)
 from x_media_downloader.serverless.jobs import (
     MAX_SELECTIONS_PER_JOB,
     Clock,
@@ -91,6 +104,15 @@ MANIFEST_EXPIRED_MESSAGE = "媒體清單已過期，請重新建立下載工作"
 
 ACCESS_TOKEN_HEADER = "X-Cognito-Access-Token"
 """``GET /api/passkeys`` 帶入使用者 access token 的請求標頭。"""
+
+INVITATION_REQUESTS_RESOURCE = "/api/invitation-requests"
+"""申請邀請的 API 路徑（不需要登入）。"""
+
+REQUEST_RECEIVED_MESSAGE = (
+    "已收到申請。管理員核准後，邀請信會寄到這個電子郵件，"
+    "請留意信箱（包含垃圾郵件）。"
+)
+"""收到申請時的回應；不透露電子郵件是否已有帳號或已經申請過。"""
 
 
 class WorkerLauncher(Protocol):
@@ -158,6 +180,9 @@ class ApiDependencies:
     passkeys: PasskeyDirectory
     """查詢使用者是否已經註冊 Passkey 的元件。"""
 
+    invitation_requests: InvitationRequestService
+    """接受使用者申請邀請的元件。"""
+
     clock: Clock = utc_now
     """回傳目前時間的函式。"""
 
@@ -183,6 +208,7 @@ def handler(event: Mapping[str, Any], context: object) -> Response:
             aws.lambda_client(), config.worker_function
         ),
         passkeys=aws.passkey_directory(),
+        invitation_requests=aws.invitation_request_service(),
     )
     with log_context(aws_request_id=getattr(context, "aws_request_id", None)):
         return handle_request(event, dependencies)
@@ -193,6 +219,13 @@ def handle_request(
 ) -> Response:
     """確認使用者身分後，依 HTTP 方法與路徑分派請求。"""
     method, resource = event.get("httpMethod"), event.get("resource")
+    if (method, resource) == ("POST", INVITATION_REQUESTS_RESOURCE):
+        # 不需要登入；API Gateway 對這個路徑不驗證 token。
+        try:
+            return _request_invitation(event, dependencies)
+        except ApiError as exc:
+            return _error_response(exc)
+
     verified = claims(event)
     user = user_id(verified)
     if user is None:
@@ -228,12 +261,35 @@ def handle_request(
                     )
                     return json_response(404, {"message": "找不到此 API 路徑"})
         except ApiError as exc:
-            logger.warning(
-                "請求無法完成", status=exc.status_code, reason=str(exc)
-            )
-            return json_response(
-                exc.status_code, {"message": str(exc), **exc.details}
-            )
+            return _error_response(exc)
+
+
+def _error_response(exc: ApiError) -> Response:
+    """記錄並回應無法完成的請求。"""
+    logger.warning("請求無法完成", status=exc.status_code, reason=str(exc))
+    return json_response(exc.status_code, {"message": str(exc), **exc.details})
+
+
+def _request_invitation(
+    event: Mapping[str, Any], dependencies: ApiDependencies
+) -> Response:
+    """接受使用者的邀請申請；回應不透露電子郵件是否已有帳號。"""
+    email = json_body(event).get("email")
+    if not isinstance(email, str):
+        raise BadRequestError("請輸入電子郵件（email）")
+    email = normalize_email(email)
+    if not EMAIL_PATTERN.fullmatch(email):
+        raise BadRequestError("請輸入有效的電子郵件")
+    try:
+        outcome = dependencies.invitation_requests.submit(
+            email, client_ip=client_ip(event)
+        )
+    except TooManyRequestsError as exc:
+        raise ApiError(429, "申請次數太多，請一小時後再試") from exc
+    except DailyLimitError as exc:
+        raise ApiError(429, "今天的申請名額已滿，請明天再試") from exc
+    logger.info("收到邀請申請", email=email, outcome=outcome.value)
+    return json_response(202, {"message": REQUEST_RECEIVED_MESSAGE})
 
 
 def _get_passkeys(

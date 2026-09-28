@@ -35,6 +35,7 @@ from .conftest import (
     ARCHIVE_BUCKET,
     OTHER_USER,
     REGION,
+    REQUEST_LIMITS,
     USER,
     USER_POOL_ID,
     FakeClock,
@@ -519,6 +520,137 @@ def test_get_passkeys_does_not_log_access_token(
     assert "已查詢 Passkey" in caplog.text
     assert ACCESS_TOKEN not in caplog.text
     assert "revoked-token" not in caplog.text
+
+
+def _request_invitation(
+    body: Any, *, forwarded: str = "198.51.100.7, 130.176.0.1"
+) -> dict[str, Any]:
+    """建立 ``POST /api/invitation-requests`` 的事件（沒有登入）。"""
+    return {
+        "httpMethod": "POST",
+        "resource": "/api/invitation-requests",
+        "headers": {"X-Forwarded-For": forwarded},
+        "body": json.dumps(body),
+        "isBase64Encoded": False,
+        "requestContext": {"identity": {"sourceIp": "130.176.0.1"}},
+    }
+
+
+def test_request_invitation_without_login(
+    dependencies: ApiDependencies, invitations_table: Any
+) -> None:
+    response = handle_request(
+        _request_invitation({"email": "  New@Example.com "}), dependencies
+    )
+
+    assert response["statusCode"] == 202
+    assert _body(response) == {"message": api.REQUEST_RECEIVED_MESSAGE}
+    [item] = invitations_table.scan()["Items"]
+    assert (item["email"], item["status"]) == ("new@example.com", "requested")
+
+
+def test_request_invitation_does_not_reveal_existing_accounts(
+    dependencies: ApiDependencies,
+    cognito_idp: FakeCognitoIdp,
+    invitations_table: Any,
+) -> None:
+    cognito_idp.add_user("member@example.com", "member@example.com")
+
+    existing = handle_request(
+        _request_invitation({"email": "member@example.com"}), dependencies
+    )
+    new = handle_request(
+        _request_invitation({"email": "new@example.com"}), dependencies
+    )
+
+    assert existing["statusCode"] == new["statusCode"] == 202
+    assert existing["body"] == new["body"]
+    assert [i["email"] for i in invitations_table.scan()["Items"]] == [
+        "new@example.com"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ({}, "請輸入電子郵件（email）"),
+        ({"email": 1}, "請輸入電子郵件（email）"),
+        ({"email": "not-an-email"}, "請輸入有效的電子郵件"),
+        ({"email": " "}, "請輸入有效的電子郵件"),
+    ],
+)
+def test_request_invitation_rejects_invalid_email(
+    dependencies: ApiDependencies, body: Any, message: str
+) -> None:
+    response = handle_request(_request_invitation(body), dependencies)
+
+    assert response["statusCode"] == 400
+    assert _body(response)["message"] == message
+
+
+def test_request_invitation_limits_each_ip(
+    dependencies: ApiDependencies,
+) -> None:
+    for n in range(REQUEST_LIMITS.per_ip_per_hour):
+        response = handle_request(
+            _request_invitation({"email": f"new{n}@example.com"}),
+            dependencies,
+        )
+        assert response["statusCode"] == 202
+
+    blocked = handle_request(
+        _request_invitation({"email": "late@example.com"}), dependencies
+    )
+    # 使用者自己加在前面的 X-Forwarded-For 不會被當成 IP。
+    spoofed = handle_request(
+        _request_invitation(
+            {"email": "late@example.com"},
+            forwarded="1.2.3.4, 198.51.100.7, 130.176.0.1",
+        ),
+        dependencies,
+    )
+    other = handle_request(
+        _request_invitation(
+            {"email": "late@example.com"},
+            forwarded="203.0.113.9, 130.176.0.1",
+        ),
+        dependencies,
+    )
+
+    assert blocked["statusCode"] == spoofed["statusCode"] == 429
+    assert _body(blocked)["message"] == "申請次數太多，請一小時後再試"
+    assert other["statusCode"] == 202
+
+
+def test_request_invitation_daily_limit(
+    dependencies: ApiDependencies,
+) -> None:
+    for n in range(REQUEST_LIMITS.daily):
+        handle_request(
+            _request_invitation(
+                {"email": f"new{n}@example.com"},
+                forwarded=f"203.0.113.{n}, 130.176.0.1",
+            ),
+            dependencies,
+        )
+
+    response = handle_request(
+        _request_invitation({"email": "late@example.com"}), dependencies
+    )
+
+    assert response["statusCode"] == 429
+    assert _body(response)["message"] == "今天的申請名額已滿，請明天再試"
+
+
+def test_other_routes_still_require_login(
+    dependencies: ApiDependencies,
+) -> None:
+    event = _request_invitation({"email": "new@example.com"})
+    event["resource"] = JOBS_RESOURCE
+
+    response = handle_request(event, dependencies)
+
+    assert response["statusCode"] == 401
 
 
 def test_unknown_route_returns_404(dependencies: ApiDependencies) -> None:

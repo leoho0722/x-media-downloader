@@ -4,7 +4,9 @@
 
 - ``GET /api/admin/invitations``：最近的邀請與今天的寄信額度。
 - ``POST /api/admin/invitations``：邀請使用者，body 為
-  ``{"emails": ["someone@example.com"]}``。
+  ``{"emails": ["someone@example.com"]}``；核准使用者的申請也使用這個路徑。
+- ``POST /api/admin/invitations/reject``：拒絕使用者的申請，body 同上；
+  不是「待核准」的電子郵件會略過。
 - ``GET /api/admin/users``：所有使用者。
 - ``POST /api/admin/users/{user_id}/actions``：對使用者執行操作，body 為
   ``{"action": "disable"}``（見 :class:`UserAction`）。
@@ -109,6 +111,8 @@ def handle_admin(
             return _list_invitations(dependencies)
         case ("POST", "/api/admin/invitations"):
             return _create_invitations(event, dependencies, claims)
+        case ("POST", "/api/admin/invitations/reject"):
+            return _reject_invitations(event, dependencies, claims)
         case ("GET", "/api/admin/users"):
             users = dependencies.users.list_users()
             return json_response(
@@ -144,12 +148,14 @@ def _list_invitations(dependencies: AdminDependencies) -> Response:
     )
 
 
-def _create_invitations(
-    event: Mapping[str, Any],
-    dependencies: AdminDependencies,
-    claims: Mapping[str, Any],
-) -> Response:
-    """邀請使用者；今天的寄信額度用完時，其餘的排到之後寄送。"""
+def _emails(event: Mapping[str, Any], *, action: str) -> list[str]:
+    """讀取 body 的 ``emails``：去除空白與重複（保留順序）並驗證格式。
+
+    ``action`` 是錯誤訊息中的動作，例如「邀請」。
+
+    Raises:
+        BadRequestError: 沒有電子郵件、格式不正確，或超過每次的人數上限。
+    """
     emails = json_body(event).get("emails")
     if (
         not isinstance(emails, list)
@@ -157,7 +163,6 @@ def _create_invitations(
         or not any(email.strip() for email in emails)
     ):
         raise BadRequestError("請提供至少一個電子郵件（emails）")
-    # 去除空白與重複，保留輸入順序。
     normalized = list(
         dict.fromkeys(filter(None, map(normalize_email, emails)))
     )
@@ -167,11 +172,24 @@ def _create_invitations(
             f"不是有效的電子郵件：{'、'.join(invalid)}", invalid=invalid
         )
     if len(normalized) > MAX_INVITES_PER_REQUEST:
-        raise BadRequestError(f"每次最多邀請 {MAX_INVITES_PER_REQUEST} 位")
+        raise BadRequestError(f"每次最多{action} {MAX_INVITES_PER_REQUEST} 位")
+    return normalized
 
-    inviter = str(claims.get("email") or claims.get("sub"))
+
+def _admin_name(claims: Mapping[str, Any]) -> str:
+    """回傳管理員的名稱（電子郵件，沒有時為 ``sub``）。"""
+    return str(claims.get("email") or claims.get("sub"))
+
+
+def _create_invitations(
+    event: Mapping[str, Any],
+    dependencies: AdminDependencies,
+    claims: Mapping[str, Any],
+) -> Response:
+    """邀請使用者；今天的寄信額度用完時，其餘的排到之後寄送。"""
+    normalized = _emails(event, action="邀請")
     service = dependencies.invitations
-    invitations = service.invite(normalized, invited_by=inviter)
+    invitations = service.invite(normalized, invited_by=_admin_name(claims))
     logger.info(
         "已處理邀請",
         count=len(invitations),
@@ -184,6 +202,21 @@ def _create_invitations(
             "invitations": [i.to_payload() for i in invitations],
             "email_quota": service.email_quota().to_payload(),
         },
+    )
+
+
+def _reject_invitations(
+    event: Mapping[str, Any],
+    dependencies: AdminDependencies,
+    claims: Mapping[str, Any],
+) -> Response:
+    """拒絕使用者的申請；不是「待核准」的電子郵件會略過。"""
+    rejected = dependencies.invitations.reject(
+        _emails(event, action="拒絕"), rejected_by=_admin_name(claims)
+    )
+    logger.info("已處理拒絕申請", count=len(rejected))
+    return json_response(
+        200, {"invitations": [i.to_payload() for i in rejected]}
     )
 
 

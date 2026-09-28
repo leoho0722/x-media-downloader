@@ -12,6 +12,12 @@ from x_media_downloader.logger import configure_logging
 from x_media_downloader.serverless.archive import ArchiveStore
 from x_media_downloader.serverless.config import ServerlessSettings
 from x_media_downloader.serverless.credentials import BearerTokenStore
+from x_media_downloader.serverless.invitation_requests import (
+    CognitoAccounts,
+    InvitationRequestService,
+    RequestLimiter,
+    RequestLimits,
+)
 from x_media_downloader.serverless.invitations import (
     CognitoInviter,
     InvitationRepository,
@@ -86,6 +92,27 @@ def invitation_service() -> InvitationService:
         InvitationRepository(table),
         CognitoInviter(cognito_client(), config.user_pool_id),
         email_budget(),
+    )
+
+
+@cache
+def invitation_request_service() -> InvitationRequestService:
+    """回傳接受使用者申請邀請的服務（不需要登入的 API）。"""
+    config = settings()
+    if not config.user_pool_id:
+        raise RuntimeError("未設定 XMD_USER_POOL_ID")
+    dynamodb = boto3.resource("dynamodb")
+    return InvitationRequestService(
+        InvitationRepository(dynamodb.Table(config.invitations_table)),
+        CognitoAccounts(cognito_client(), config.user_pool_id),
+        RequestLimiter(
+            dynamodb.Table(config.usage_table),
+            RequestLimits(
+                per_ip_per_hour=config.invitation_requests_per_ip_per_hour,
+                daily=config.invitation_request_daily_limit,
+            ),
+            timezone=ZoneInfo(config.quota_timezone),
+        ),
     )
 
 
@@ -172,6 +199,7 @@ def reset() -> None:
         usage_repository,
         email_budget,
         invitation_service,
+        invitation_request_service,
         user_directory,
         bearer_token_store,
         ssm_client,
