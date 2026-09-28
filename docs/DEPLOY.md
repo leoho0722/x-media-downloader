@@ -60,9 +60,9 @@ flowchart LR
 
 | 需要 | 說明 |
 | --- | --- |
-| AWS 帳號 | 設定期間需要能建立 IAM 角色、CloudFormation stack 的權限（例如 `AdministratorAccess`）。方式 A 設定完成後，日常部署不再需要個人的 AWS 權限。 |
+| AWS 帳號 | 設定期間需要能建立 IAM 角色、CloudFormation stack 的權限（例如 `AdministratorAccess`），建立方式見 2.3。方式 A 設定完成後，日常部署不再需要個人的 AWS 權限。 |
 | GitHub repository 的管理權限 | 方式 A 需要設定 Environments、變數與 branch protection。 |
-| X Developer 帳號 | 需要可以讀取推文（`GET /2/tweets`）的 X API 方案。建議建立 Dev 與 Prod 兩個 App：本機 CLI 測試用 Dev，部署的服務用 Prod（見 2.5）。 |
+| X Developer 帳號 | 需要可以讀取推文（`GET /2/tweets`）的 X API 方案。建議建立 Dev 與 Prod 兩個 App：本機 CLI 測試用 Dev，部署的服務用 Prod（見 2.6）。 |
 | 可收信的電子郵件 | 第一位管理員的帳號。 |
 
 ### 2.2 工具
@@ -93,20 +93,102 @@ git clone https://github.com/leoho0722/x-media-downloader.git
 cd x-media-downloader
 ```
 
-### 2.3 設定 AWS 認證
+### 2.3 建立部署用的 AWS 身分
 
-使用 IAM Identity Center（SSO）時：
+2.4 的 AWS CLI 需要一個有部署權限的身分。**不要使用 root 使用者**（註冊 AWS 時用的電子郵件帳號）：root 擁有帳號的全部權限、無法限制，只適合做帳號層級的管理。
+
+這個身分只用在本機的操作（bootstrap、把 Bearer Token 存進 SSM、邀請第一位管理員、疑難排解與移除）；方式 A 的 GitHub Actions 以 OIDC 取得權限，不會用到它。AWS 帳號由公司或他人管理時，請管理者提供有 `AdministratorAccess`（或相當權限）的身分，直接跳到 2.4。
+
+**先保護 root 使用者**：以 root 登入 [AWS 主控台](https://console.aws.amazon.com/) → 右上角帳號名稱 →「Security credentials」→「Multi-factor authentication (MFA)」→「Assign MFA device」，建議使用 passkey 或驗證器 App。
+
+接著擇一建立日常使用的身分：
+
+| 選項 | 認證方式 | 適合 |
+| --- | --- | --- |
+| **1. IAM Identity Center（建議）** | 以瀏覽器登入取得暫時憑證，電腦上不會留下長期有效的金鑰 | 大多數情況 |
+| **2. IAM 使用者與存取金鑰** | 長期有效的存取金鑰，外洩時風險較高 | 無法啟用 AWS Organizations 的帳號 |
+
+#### 選項 1：IAM Identity Center（建議）
+
+1. 以 root 登入 AWS 主控台，右上角先切換到要部署的區域（見 2.5）。IAM Identity Center 會在目前的區域啟用，之後無法搬到其他區域。
+2. 搜尋並開啟「IAM Identity Center」→「Enable」，選擇**搭配 AWS Organizations 啟用**（organization instance）。帳號還沒有 organization 時，AWS 會以這個帳號建立一個（這個帳號成為 management account，不另外收費）。
+   - **不要選「account instance」**：account instance 沒有 permission set，無法用來登入 AWS 帳號。
+   - AWS Organizations 會寄驗證信到帳號的電子郵件，連結 24 小時內有效，請點選完成驗證。
+3. 左側「Users」→「Add user」：填使用者名稱、電子郵件與姓名，密碼選「Send an email to this user with password setup instructions」→「Next」（不需要加入群組）→「Add user」。收到邀請信後按「Accept invitation」設定密碼，並依畫面指示註冊 MFA 裝置。
+4. 左側「Permission sets」→「Create permission set」→「Predefined permission set」→ 選 **AdministratorAccess** →「Next」→ 其餘維持預設 →「Create」。
+5. 左側「AWS accounts」→ 勾選要部署的帳號 →「Assign users or groups」→ 在「Users」分頁勾選第 3 步的使用者 →「Next」→ 勾選 **AdministratorAccess** →「Next」→「Submit」。
+6. 回到「Dashboard」，在「Settings summary」記下兩個值，2.4 會用到：
+   - **AWS access portal URL**（例如 `https://d-xxxxxxxxxx.awsapps.com/start`）
+   - IAM Identity Center 所在的**區域**（第 1 步選的區域）
+
+之後以這個使用者操作，不再使用 root。
+
+#### 選項 2：IAM 使用者與存取金鑰
+
+1. 以 root 登入 AWS 主控台，開啟「IAM」→「Users」→「Create user」。
+2. 填使用者名稱（例如 `xmd-deployer`），不需要勾選主控台存取 →「Next」。
+3. 選「Attach policies directly」→ 勾選 **AdministratorAccess** →「Next」→「Create user」。
+4. 點進剛建立的使用者 →「Security credentials」分頁 →「Access keys」→「Create access key」→ 用途選「Command Line Interface (CLI)」→ 勾選確認 →「Next」→「Create access key」。
+5. 記下 **Access key ID** 與 **Secret access key**。Secret 只會顯示這一次，可以按「Download .csv file」保存到安全的地方。
+
+> 存取金鑰長期有效：不要提交到 Git、不要貼到聊天或文件中；不再使用時，到同一頁停用並刪除。
+
+### 2.4 設定 AWS 認證
+
+依 2.3 選擇的選項設定 AWS CLI。
+
+**選項 1（IAM Identity Center）**：
 
 ```bash
-aws configure sso          # 依提示登入並選擇帳號與角色
-export AWS_PROFILE=<剛才建立的 profile 名稱>
+aws configure sso
 ```
 
-使用 IAM 使用者的存取金鑰時：
+依提示輸入（`<>` 換成 2.3 記下的值）：
+
+```text
+SSO session name (Recommended): xmd
+SSO start URL [None]: <AWS access portal URL>
+SSO region [None]: <IAM Identity Center 所在的區域>
+SSO registration scopes [None]: sso:account:access
+```
+
+瀏覽器會開啟登入頁，登入後按「Allow access」。回到終端機，選擇要部署的帳號與 `AdministratorAccess`（只有一個時會自動選取），再輸入：
+
+```text
+CLI default client Region [None]: ap-northeast-1    # 要部署的區域（見 2.5）
+CLI default output format [None]: json
+CLI profile name [...]: xmd
+```
+
+之後在**每個終端機**指定使用這個 profile：
+
+```bash
+export AWS_PROFILE=xmd
+```
+
+- 在 Dev Container 或遠端主機中執行時，瀏覽器在另一台電腦上，登入後無法回到終端機。請改用 `aws configure sso --use-device-code`，在任何瀏覽器開啟畫面上的網址並輸入代碼。
+- 登入狀態會過期（IAM Identity Center 預設 8 小時）。之後執行指令出現 `Token has expired` 或 `The SSO session associated with this profile has expired` 時，重新登入即可：
+
+  ```bash
+  aws sso login    # Dev Container 中加上 --use-device-code
+  ```
+
+**選項 2（存取金鑰）**：
 
 ```bash
 aws configure
 ```
+
+```text
+AWS Access Key ID [None]: <Access key ID>
+AWS Secret Access Key [None]: <Secret access key>
+Default region name [None]: ap-northeast-1    # 要部署的區域（見 2.5）
+Default output format [None]: json
+```
+
+金鑰會存在 `~/.aws/credentials`，不在 repository 中。
+
+> 兩種選項的設定都存在 `~/.aws`。Dev Container 沒有掛載主機的 `~/.aws`，重建 container 後需要重新設定。
 
 確認目前的身分：
 
@@ -114,9 +196,9 @@ aws configure
 aws sts get-caller-identity
 ```
 
-輸出中的 `Account` 就是要部署的 AWS 帳號 ID。
+輸出中的 `Account` 就是要部署的 AWS 帳號 ID。`Arn` 應該是 `…:assumed-role/AWSReservedSSO_AdministratorAccess_…/<使用者名稱>`（選項 1）或 `…:user/xmd-deployer`（選項 2）；若結尾是 `:root`，表示正在使用 root 的金鑰，請改用 2.3 建立的身分。
 
-### 2.4 選擇區域
+### 2.5 選擇區域
 
 這份文件以東京（`ap-northeast-1`）為例。選好區域後，在**每個終端機**先設定環境變數，之後的 AWS CLI、SAM CLI 與所有腳本都會使用這個區域：
 
@@ -127,7 +209,7 @@ export AWS_DEFAULT_REGION=ap-northeast-1
 
 > 區域需要支援 Lambda 的 Python 3.14（arm64）執行環境與 Cognito 的 passkey；主要的商用區域都支援。部署後要換區域，需要在新區域重新部署，使用者也要重新邀請。
 
-### 2.5 取得 X API 憑證並填入 `.env`
+### 2.6 取得 X API 憑證並填入 `.env`
 
 1. 登入 [X Developer Console](https://developer.x.com/)。
 2. 建立（或選擇）一個 Project，並為 Dev 與 Prod 各建立一個 App（例如環境分別設為 Development 與 Production）。
@@ -513,6 +595,17 @@ aws cloudformation describe-stack-events \
 | 收不到邀請信 | 檢查垃圾郵件；到「管理後台 → 邀請管理」確認是否因每日寄信額度用完而排程到隔天。 |
 | 無法新增 passkey | passkey 綁定在 Cognito 的登入網域；請使用支援 passkey 的瀏覽器與裝置，並從 Web 介面的「新增 passkey」進入。 |
 
+### 9.4 本機的 AWS 認證
+
+| 症狀 | 原因與處理 |
+| --- | --- |
+| `Unable to locate credentials` | 這個終端機沒有設定 `AWS_PROFILE`（選項 1），或 Dev Container 重建後 `~/.aws` 被清空。執行 `export AWS_PROFILE=xmd`，或依 2.4 重新設定。 |
+| `Token has expired and refresh failed`、`The SSO session associated with this profile has expired` | IAM Identity Center 的登入狀態過期。執行 `aws sso login`（Dev Container 中加上 `--use-device-code`）。 |
+| `aws configure sso` 在瀏覽器登入後，終端機一直停在等待 | 在 Dev Container 或遠端主機中執行，瀏覽器無法回到終端機。改用 `aws configure sso --use-device-code`。 |
+| 登入 AWS access portal 後看不到任何帳號 | 還沒把使用者與 permission set 指派到帳號，依 2.3 選項 1 的第 5 步指派。 |
+| 本機執行腳本時出現 `... is not authorized to perform: <動作>` | 2.3 建立的身分權限不足。確認 permission set 或 IAM 使用者附加了 `AdministratorAccess`。 |
+| `aws sts get-caller-identity` 的 `Arn` 結尾是 `:root` | 正在使用 root 的存取金鑰。改用 2.3 建立的身分，並到 root 的「Security credentials」刪除 root 的存取金鑰。 |
+
 ---
 
 ## 10. 移除所有資源
@@ -570,6 +663,7 @@ aws cloudformation describe-stack-events \
 
 5. 使用方式 B 時，SAM 自動建立的 `aws-sam-cli-managed-default` stack 與其 bucket 可以保留給其他 SAM 專案使用；不需要時同樣先清空 bucket 再刪除 stack。
 6. 在 GitHub 刪除 `production` Environment，並停用或刪除 `.github/workflows/cd.yml`。
+7. （選用）不再需要 2.3 建立的身分時：選項 1 在 IAM Identity Center 移除帳號指派與使用者；選項 2 刪除 IAM 使用者的存取金鑰與使用者本身。
 
 ---
 
