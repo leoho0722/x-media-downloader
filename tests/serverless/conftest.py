@@ -30,6 +30,10 @@ from x_media_downloader.serverless.invitations import (
     InviteResult,
 )
 from x_media_downloader.serverless.jobs import JobRepository
+from x_media_downloader.serverless.origin import (
+    ORIGIN_VERIFY_HEADER,
+    OriginVerifier,
+)
 from x_media_downloader.serverless.passkeys import PasskeyDirectory
 from x_media_downloader.serverless.usage import EmailBudget, UsageRepository
 from x_media_downloader.serverless.users import UserDirectory
@@ -69,6 +73,15 @@ ACCESS_TOKEN = "access-token-of-user-1"
 
 REQUEST_LIMITS = RequestLimits(per_ip_per_hour=3, daily=5)
 """測試用的邀請申請上限。"""
+
+ORIGIN_SECRET = "OriginVerifyValueForTests0123456789"
+"""測試用的來源驗證值（CloudFront 附加在請求中）。"""
+
+ORIGIN_SECRET_NAME = "x-media-downloader/origin-verify"
+"""測試用的來源驗證值 secret 名稱。"""
+
+ORIGIN_HEADERS = {ORIGIN_VERIFY_HEADER: ORIGIN_SECRET}
+"""經由 CloudFront 轉送的請求帶有的標頭。"""
 
 NOW = datetime(2026, 9, 27, 12, 0, tzinfo=UTC)
 """測試使用的固定時間。"""
@@ -543,6 +556,23 @@ def passkey_directory(cognito_idp: FakeCognitoIdp) -> PasskeyDirectory:
 
 
 @pytest.fixture
+def origin_verifier() -> OriginVerifier:
+    """回傳以 ``ORIGIN_SECRET`` 比對的來源驗證元件。"""
+    return OriginVerifier(ORIGIN_SECRET)
+
+
+@pytest.fixture
+def origin_secret(aws_environment: None) -> str:
+    """在 moto 的 Secrets Manager 建立來源驗證值，回傳 secret 的 ARN。"""
+    client = boto3.client("secretsmanager", region_name=REGION)
+    response = client.create_secret(
+        Name=ORIGIN_SECRET_NAME, SecretString=ORIGIN_SECRET
+    )
+    arn: str = response["ARN"]
+    return arn
+
+
+@pytest.fixture
 def ssm_client(aws_environment: None) -> Any:
     """回傳 moto 的 SSM client。"""
     return boto3.client("ssm", region_name=REGION)
@@ -580,6 +610,7 @@ def dependencies(
     launcher: FakeLauncher,
     passkey_directory: PasskeyDirectory,
     invitation_request_service: InvitationRequestService,
+    origin_verifier: OriginVerifier,
     clock: FakeClock,
 ) -> ApiDependencies:
     """回傳以 moto 與假元件組成的 API 相依元件。"""
@@ -592,5 +623,6 @@ def dependencies(
         launcher=launcher,
         passkeys=passkey_directory,
         invitation_requests=invitation_request_service,
+        origin=origin_verifier,
         clock=clock,
     )

@@ -432,6 +432,20 @@ Resources:
 
   # ── API 與 Lambda ─────────────────────────────────────────
 
+  # CloudFront 轉送 /api/* 時以 X-Origin-Verify 標頭附加這個值，API Lambda
+  # 拒絕沒有帶上的請求：無法繞過 CloudFront 直接呼叫 API Gateway，
+  # X-Forwarded-For 中的使用者 IP 也因此可以信任。值在第一次部署時產生。
+  OriginVerifySecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      # 名稱以 stack 名稱開頭，CD 的 CloudFormation 執行角色以此限縮權限；
+      # 刪除 stack 時 CloudFormation 會立即刪除，重建時不會撞名。
+      Name: !Sub "${AWS::StackName}/origin-verify"
+      Description: CloudFront 轉送 API 請求時附加的驗證值（部署時自動產生）。
+      GenerateSecretString:
+        PasswordLength: 64
+        ExcludePunctuation: true
+
   DownloaderApi:
     Type: AWS::Serverless::Api
     Properties:
@@ -487,7 +501,11 @@ Resources:
           XMD_USER_POOL_ID: !Ref UserPool
           XMD_INVITATION_REQUESTS_PER_IP_PER_HOUR: !Ref InvitationRequestsPerIpPerHour
           XMD_INVITATION_REQUEST_DAILY_LIMIT: !Ref InvitationRequestDailyLimit
+          # 只有 secret 的 ARN；驗證值在執行時從 Secrets Manager 讀取。
+          XMD_ORIGIN_VERIFY_SECRET_ID: !Ref OriginVerifySecret
       Policies:
+        - AWSSecretsManagerGetSecretValuePolicy:
+            SecretArn: !Ref OriginVerifySecret
         - DynamoDBCrudPolicy:
             TableName: !Ref JobsTable
         - DynamoDBCrudPolicy:
@@ -692,6 +710,11 @@ Resources:
           - Id: api
             DomainName: !Sub "${DownloaderApi}.execute-api.${AWS::Region}.amazonaws.com"
             OriginPath: /prod
+            # 證明請求經過 CloudFront（見 OriginVerifySecret）；使用者送來
+            # 的同名標頭會被這個值覆蓋。
+            OriginCustomHeaders:
+              - HeaderName: X-Origin-Verify
+                HeaderValue: !Sub "{{resolve:secretsmanager:${OriginVerifySecret}:SecretString}}"
             CustomOriginConfig:
               OriginProtocolPolicy: https-only
               OriginSSLProtocols:
@@ -765,5 +788,7 @@ Outputs:
     Description: CloudFront distribution ID。
     Value: !Ref Distribution
   ApiUrl:
-    Description: API Gateway 的直接網址（亦可經由 Web 網址的 /api 存取）。
+    Description: >-
+      API Gateway 的直接網址。API 只接受經由 CloudFront（Web 網址的 /api）
+      轉送的請求，直接呼叫會被拒絕。
     Value: !Sub "https://${DownloaderApi}.execute-api.${AWS::Region}.amazonaws.com/prod"

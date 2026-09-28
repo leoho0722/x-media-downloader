@@ -21,6 +21,9 @@
   ``{"email": "someone@example.com"}``；**不需要登入**（見
   :mod:`invitation_requests`），管理員核准後才寄出邀請信。
 
+所有請求都必須經由 CloudFront 轉送（帶有 ``X-Origin-Verify`` 標頭，見
+:mod:`origin`），直接呼叫 API Gateway 的請求回應 403。
+
 除了申請邀請，登入驗證由 API Gateway 的 Cognito authorizer 處理，使用者
 身分從 ``requestContext.authorizer.claims`` 取得；每人只能查詢自己的工作，
 且每日可建立的工作數量有上限。屬於 ``admins`` 群組的使用者是管理員。
@@ -79,6 +82,7 @@ from x_media_downloader.serverless.jobs import (
     utc_now,
 )
 from x_media_downloader.serverless.manifest import Manifest
+from x_media_downloader.serverless.origin import OriginVerifier
 from x_media_downloader.serverless.passkeys import (
     InvalidAccessTokenError,
     PasskeyDirectory,
@@ -107,6 +111,9 @@ ACCESS_TOKEN_HEADER = "X-Cognito-Access-Token"
 
 INVITATION_REQUESTS_RESOURCE = "/api/invitation-requests"
 """申請邀請的 API 路徑（不需要登入）。"""
+
+ORIGIN_REJECTED_MESSAGE = "請透過網站使用這個服務"
+"""請求沒有經過 CloudFront（直接呼叫 API Gateway）時的訊息。"""
 
 REQUEST_RECEIVED_MESSAGE = (
     "已收到申請。管理員核准後，邀請信會寄到這個電子郵件，"
@@ -183,6 +190,9 @@ class ApiDependencies:
     invitation_requests: InvitationRequestService
     """接受使用者申請邀請的元件。"""
 
+    origin: OriginVerifier
+    """確認請求經由 CloudFront 轉送的元件。"""
+
     clock: Clock = utc_now
     """回傳目前時間的函式。"""
 
@@ -209,6 +219,7 @@ def handler(event: Mapping[str, Any], context: object) -> Response:
         ),
         passkeys=aws.passkey_directory(),
         invitation_requests=aws.invitation_request_service(),
+        origin=aws.origin_verifier(),
     )
     with log_context(aws_request_id=getattr(context, "aws_request_id", None)):
         return handle_request(event, dependencies)
@@ -217,8 +228,15 @@ def handler(event: Mapping[str, Any], context: object) -> Response:
 def handle_request(
     event: Mapping[str, Any], dependencies: ApiDependencies
 ) -> Response:
-    """確認使用者身分後，依 HTTP 方法與路徑分派請求。"""
+    """確認請求來源與使用者身分後，依 HTTP 方法與路徑分派請求。"""
     method, resource = event.get("httpMethod"), event.get("resource")
+    if not dependencies.origin.verify(event):
+        # 不記錄標頭的值與來源 IP。
+        logger.warning(
+            "請求沒有經過 CloudFront", method=method, resource=resource
+        )
+        return json_response(403, {"message": ORIGIN_REJECTED_MESSAGE})
+
     if (method, resource) == ("POST", INVITATION_REQUESTS_RESOURCE):
         # 不需要登入；API Gateway 對這個路徑不驗證 token。
         try:

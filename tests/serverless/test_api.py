@@ -33,6 +33,8 @@ from x_media_downloader.serverless.manifest import Manifest
 from .conftest import (
     ACCESS_TOKEN,
     ARCHIVE_BUCKET,
+    ORIGIN_HEADERS,
+    ORIGIN_SECRET,
     OTHER_USER,
     REGION,
     REQUEST_LIMITS,
@@ -70,6 +72,7 @@ def _post(
     return {
         "httpMethod": "POST",
         "resource": JOBS_RESOURCE,
+        "headers": ORIGIN_HEADERS,
         "body": raw if raw is not None else json.dumps(body),
         "isBase64Encoded": False,
         "requestContext": _request_context(user),
@@ -81,6 +84,7 @@ def _get(job_id: str, *, user: str | None = USER) -> dict[str, Any]:
     return {
         "httpMethod": "GET",
         "resource": JOB_RESOURCE,
+        "headers": ORIGIN_HEADERS,
         "pathParameters": {"job_id": job_id},
         "requestContext": _request_context(user),
     }
@@ -409,6 +413,7 @@ def test_get_quota(dependencies: ApiDependencies) -> None:
     event = {
         "httpMethod": "GET",
         "resource": "/api/quota",
+        "headers": ORIGIN_HEADERS,
         "requestContext": _request_context(USER),
     }
 
@@ -435,7 +440,11 @@ def _get_passkeys(
     return {
         "httpMethod": "GET",
         "resource": "/api/passkeys",
-        "headers": {} if token is None else {header_name: token},
+        "headers": (
+            ORIGIN_HEADERS
+            if token is None
+            else {**ORIGIN_HEADERS, header_name: token}
+        ),
         "requestContext": _request_context(user),
     }
 
@@ -529,7 +538,7 @@ def _request_invitation(
     return {
         "httpMethod": "POST",
         "resource": "/api/invitation-requests",
-        "headers": {"X-Forwarded-For": forwarded},
+        "headers": {**ORIGIN_HEADERS, "X-Forwarded-For": forwarded},
         "body": json.dumps(body),
         "isBase64Encoded": False,
         "requestContext": {"identity": {"sourceIp": "130.176.0.1"}},
@@ -653,11 +662,100 @@ def test_other_routes_still_require_login(
     assert response["statusCode"] == 401
 
 
+# ── 確認請求經由 CloudFront 轉送 ─────────────────────────
+
+
+def _without_origin(
+    event: dict[str, Any], value: str | None
+) -> dict[str, Any]:
+    """把事件的來源驗證值換成 ``value``；``None`` 表示沒有這個標頭。"""
+    headers = {
+        name: item
+        for name, item in event.get("headers", {}).items()
+        if name != "X-Origin-Verify"
+    }
+    if value is not None:
+        headers["X-Origin-Verify"] = value
+    return {**event, "headers": headers}
+
+
+@pytest.mark.parametrize(
+    "value", [None, "", "wrong", ORIGIN_SECRET[:-1], ORIGIN_SECRET + "x"]
+)
+def test_requests_not_from_cloudfront_are_rejected(
+    dependencies: ApiDependencies,
+    launcher: FakeLauncher,
+    jobs_table: Any,
+    invitations_table: Any,
+    value: str | None,
+) -> None:
+    events = [
+        _post({"urls": ["https://x.com/a/status/1"]}),
+        _request_invitation({"email": "new@example.com"}),
+        {
+            "httpMethod": "GET",
+            "resource": "/api/admin/users",
+            "headers": ORIGIN_HEADERS,
+            "requestContext": _request_context(USER, groups="admins"),
+        },
+    ]
+
+    responses = [
+        handle_request(_without_origin(event, value), dependencies)
+        for event in events
+    ]
+
+    assert [r["statusCode"] for r in responses] == [403, 403, 403]
+    assert {_body(r)["message"] for r in responses} == {
+        api.ORIGIN_REJECTED_MESSAGE
+    }
+    assert launcher.launched == []
+    assert jobs_table.scan()["Items"] == []
+    assert invitations_table.scan()["Items"] == []
+
+
+def test_origin_is_checked_before_login(
+    dependencies: ApiDependencies,
+) -> None:
+    response = handle_request(
+        _without_origin(_get("0" * 32, user=None), None), dependencies
+    )
+
+    assert response["statusCode"] == 403
+
+
+def test_origin_header_name_is_case_insensitive(
+    dependencies: ApiDependencies,
+) -> None:
+    event = _without_origin(_get("0" * 32), None)
+    event["headers"] = {"x-origin-verify": ORIGIN_SECRET}
+
+    response = handle_request(event, dependencies)
+
+    assert response["statusCode"] == 404
+
+
+def test_origin_secret_is_not_logged(
+    dependencies: ApiDependencies, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="xmd")
+
+    handle_request(_get("0" * 32), dependencies)
+    handle_request(
+        _without_origin(_get("0" * 32), "guessed-value"), dependencies
+    )
+
+    assert "請求沒有經過 CloudFront" in caplog.text
+    assert ORIGIN_SECRET not in caplog.text
+    assert "guessed-value" not in caplog.text
+
+
 def test_unknown_route_returns_404(dependencies: ApiDependencies) -> None:
     response = handle_request(
         {
             "httpMethod": "DELETE",
             "resource": JOBS_RESOURCE,
+            "headers": ORIGIN_HEADERS,
             "requestContext": _request_context(USER),
         },
         dependencies,
@@ -684,22 +782,59 @@ def test_lambda_worker_launcher_invokes_asynchronously() -> None:
         stubber.assert_no_pending_responses()
 
 
+def _set_api_env(monkeypatch: pytest.MonkeyPatch, origin_secret: str) -> None:
+    """設定 API Lambda 的環境變數（SAM template 的 ApiFunction）。"""
+    set_lambda_env(monkeypatch)
+    monkeypatch.setenv("XMD_WORKER_FUNCTION", "xmd-worker")
+    monkeypatch.setenv("XMD_USER_POOL_ID", USER_POOL_ID)
+    monkeypatch.setenv("XMD_ORIGIN_VERIFY_SECRET_ID", origin_secret)
+    aws.reset()
+
+
 def test_handler_wires_aws_resources(
     monkeypatch: pytest.MonkeyPatch,
     jobs_table: Any,
     usage_table: Any,
     s3_client: Any,
+    origin_secret: str,
 ) -> None:
-    set_lambda_env(monkeypatch)
-    monkeypatch.setenv("XMD_WORKER_FUNCTION", "xmd-worker")
-    monkeypatch.setenv("XMD_USER_POOL_ID", USER_POOL_ID)
-    aws.reset()
+    _set_api_env(monkeypatch, origin_secret)
     job = aws.job_repository().create(["1"], include_quoted=False, owner=USER)
 
     response = handler(_get(job.id), None)
 
     assert response["statusCode"] == 200
     assert _body(response)["status"] == JobStatus.PENDING.value
+
+
+def test_handler_rejects_direct_api_gateway_calls(
+    monkeypatch: pytest.MonkeyPatch,
+    jobs_table: Any,
+    usage_table: Any,
+    s3_client: Any,
+    origin_secret: str,
+) -> None:
+    _set_api_env(monkeypatch, origin_secret)
+    job = aws.job_repository().create(["1"], include_quoted=False, owner=USER)
+    event = _get(job.id)
+    event["headers"] = {}
+
+    response = handler(event, None)
+
+    assert response["statusCode"] == 403
+
+
+def test_handler_requires_origin_secret(
+    monkeypatch: pytest.MonkeyPatch, aws_environment: None
+) -> None:
+    set_lambda_env(monkeypatch)
+    monkeypatch.setenv("XMD_WORKER_FUNCTION", "xmd-worker")
+    monkeypatch.setenv("XMD_USER_POOL_ID", USER_POOL_ID)
+    monkeypatch.delenv("XMD_ORIGIN_VERIFY_SECRET_ID", raising=False)
+    aws.reset()
+
+    with pytest.raises(RuntimeError, match="XMD_ORIGIN_VERIFY_SECRET_ID"):
+        handler(_get("0" * 32), None)
 
 
 def test_handler_requires_worker_function(
@@ -735,6 +870,7 @@ def test_admin_routes_are_delegated(dependencies: ApiDependencies) -> None:
     event = {
         "httpMethod": "GET",
         "resource": "/api/admin/users",
+        "headers": ORIGIN_HEADERS,
         "requestContext": _request_context(USER, groups="admins"),
     }
 
@@ -752,6 +888,7 @@ def test_admin_errors_become_responses(dependencies: ApiDependencies) -> None:
     event = {
         "httpMethod": "POST",
         "resource": "/api/admin/users/{user_id}/actions",
+        "headers": ORIGIN_HEADERS,
         "pathParameters": {"user_id": "missing"},
         "body": json.dumps({"action": "disable"}),
         "requestContext": _request_context(USER, groups="admins"),
@@ -819,6 +956,7 @@ def _select(
     return {
         "httpMethod": "POST",
         "resource": SELECTIONS_RESOURCE,
+        "headers": ORIGIN_HEADERS,
         "pathParameters": {"job_id": job_id},
         "body": json.dumps(body),
         "requestContext": _request_context(user),
@@ -832,6 +970,7 @@ def _get_selection(
     return {
         "httpMethod": "GET",
         "resource": SELECTION_RESOURCE,
+        "headers": ORIGIN_HEADERS,
         "pathParameters": {"job_id": job_id, "selection_id": selection_id},
         "requestContext": _request_context(user),
     }

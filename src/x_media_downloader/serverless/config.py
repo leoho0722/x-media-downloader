@@ -78,6 +78,13 @@ class ServerlessSettings(Settings):
     環境變數為 ``XMD_X_API_BEARER_TOKEN_PARAMETER``。
     """
 
+    origin_verify_secret_id: str | None = None
+    """CloudFront 附加的來源驗證值存在哪個 Secrets Manager secret。
+
+    環境變數為 ``XMD_ORIGIN_VERIFY_SECRET_ID``（secret 的 ARN）；只有 API
+    Lambda 需要此設定，見 :mod:`origin`。
+    """
+
     worker_function: str | None = None
     """Worker Lambda 的函式名稱（``XMD_WORKER_FUNCTION``）。
 

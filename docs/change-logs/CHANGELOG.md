@@ -18,7 +18,16 @@
 
 ### 變更
 
-- API Lambda 新增環境變數 `XMD_INVITATION_REQUESTS_PER_IP_PER_HOUR`、`XMD_INVITATION_REQUEST_DAILY_LIMIT`；不需要新的 IAM 權限（沿用既有的 DynamoDB 與 `cognito-idp:AdminGetUser`），CD 也不需要重新執行 bootstrap
+- API Lambda 新增環境變數 `XMD_INVITATION_REQUESTS_PER_IP_PER_HOUR`、`XMD_INVITATION_REQUEST_DAILY_LIMIT`（申請邀請沿用既有的 DynamoDB 與 `cognito-idp:AdminGetUser` 權限），以及 `XMD_ORIGIN_VERIFY_SECRET_ID`（來源驗證值的 secret ARN，見下方「安全性」）與讀取這個 secret 的權限
+- CD：CloudFormation 執行角色新增 Secrets Manager 權限（限 `<stack 名稱>/` 開頭的 secret，另加沒有資源 ARN 的 `secretsmanager:GetRandomPassword`）。**已經設定 CD 的環境，合併這個版本前要先依部署指南 14.5 重新執行 `scripts/bootstrap-cd.sh`**，否則部署會在建立 secret 時失敗
+- stack 輸出值 `ApiUrl` 的說明改為「直接呼叫會被拒絕」
+
+### 安全性
+
+- API 只接受經由 CloudFront 轉送的請求。CloudFront 轉送 `/api/*` 時以 `X-Origin-Verify` 標頭附加一個驗證值：第一次部署時由 Secrets Manager 產生（`OriginVerifySecret`，64 個英數字元），以 dynamic reference 交給 CloudFront；API Lambda 從 Secrets Manager 讀取（每個執行環境一次），在處理任何路由之前以固定時間比對，不符時回應 `403`「請透過網站使用這個服務」。驗證值不寫進 log、錯誤訊息或環境變數
+  - 知道 API Gateway 的網址也無法繞過 CloudFront 直接呼叫；`X-Forwarded-For` 中的使用者 IP 因此可以信任，申請邀請的每個 IP 上限無法以偽造的標頭繞過
+  - 部署這個版本時，CloudFront 更新完成前（約數分鐘），部分 API 請求可能回應 `403`，更新完成後恢復
+  - Secrets Manager 每個 secret 每月約 0.40 美元
 
 ## [0.1.1] - 2026-09-28
 

@@ -452,6 +452,7 @@ aws cloudformation describe-stack-events \
 | 收不到邀請信 | 檢查垃圾郵件；到「管理後台 → 邀請管理」確認是否因每日寄信額度用完而排程到隔天。自己在登入畫面申請的，要等管理員核准後才會寄出。 |
 | 申請邀請時出現「申請次數太多」或「今天的申請名額已滿」 | 同一個 IP 每小時與整個服務每天的申請數量有上限（`InvitationRequestsPerIpPerHour`、`InvitationRequestDailyLimit`）。稍後再試，或由管理員直接邀請。 |
 | 無法新增 Passkey | Passkey 綁定在 Cognito 的登入網域；請使用支援 Passkey 的瀏覽器與裝置，並從 Web 介面的「新增 Passkey」進入。 |
+| 操作時出現「請透過網站使用這個服務」（HTTP 403） | API 只接受經由 CloudFront 轉送的請求。剛部署完、CloudFront 還在更新時（約數分鐘）也會出現，稍後重新整理即可；直接呼叫 API Gateway 的網址（`ApiUrl`）會被拒絕，請改用 Web 網址的 `/api`。 |
 
 ---
 

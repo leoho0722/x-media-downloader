@@ -13,6 +13,7 @@ from x_media_downloader.serverless.invitations import (
 from x_media_downloader.serverless.usage import EmailBudget, UsageRepository
 
 from .conftest import (
+    ORIGIN_HEADERS,
     OTHER_USER,
     TOKEN_PARAMETER,
     USER,
@@ -40,6 +41,7 @@ def _event(
     return {
         "httpMethod": method,
         "resource": resource,
+        "headers": ORIGIN_HEADERS,
         "pathParameters": {"user_id": user_id} if user_id else None,
         "body": None if body is None else json.dumps(body),
         "requestContext": {"authorizer": {"claims": claims}},

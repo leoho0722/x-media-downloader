@@ -24,6 +24,10 @@ from x_media_downloader.serverless.invitations import (
     InvitationService,
 )
 from x_media_downloader.serverless.jobs import JobRepository
+from x_media_downloader.serverless.origin import (
+    OriginVerifier,
+    load_origin_verifier,
+)
 from x_media_downloader.serverless.passkeys import PasskeyDirectory
 from x_media_downloader.serverless.usage import EmailBudget, UsageRepository
 from x_media_downloader.serverless.users import UserDirectory
@@ -154,6 +158,24 @@ def passkey_directory() -> PasskeyDirectory:
 
 
 @cache
+def secrets_client() -> Any:
+    """回傳 Secrets Manager client。"""
+    return boto3.client("secretsmanager")
+
+
+@cache
+def origin_verifier() -> OriginVerifier:
+    """回傳確認請求經由 CloudFront 轉送的元件。
+
+    驗證值從 Secrets Manager 讀取一次，之後由同一個執行環境沿用。
+    """
+    secret_id = settings().origin_verify_secret_id
+    if not secret_id:
+        raise RuntimeError("未設定 XMD_ORIGIN_VERIFY_SECRET_ID")
+    return load_origin_verifier(secrets_client(), secret_id)
+
+
+@cache
 def web_url() -> str:
     """從 SSM Parameter Store 讀取 Web 網址（寫在邀請信中）。"""
     name = settings().web_url_parameter
@@ -205,6 +227,8 @@ def reset() -> None:
         ssm_client,
         cognito_client,
         passkey_directory,
+        secrets_client,
+        origin_verifier,
         web_url,
         archive_store,
         lambda_client,

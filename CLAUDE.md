@@ -66,13 +66,14 @@ CI（`.github/workflows/ci.yml`）會執行上面所有檢查，另外加上 act
   - Worker：`worker.py`；打包進度由 `selection_progress.py` 計算並節流寫進 DynamoDB 的打包紀錄。
   - Cognito 自訂訊息：`messages.py`。
   - 邀請申請：`invitation_requests.py`（不需要登入；每個 IP 每小時與整個服務每天的上限），申請以「待核准」存在邀請資料表，管理員核准時沿用 `invitations.py` 的寄送流程。
+  - 來源驗證：`origin.py`。API 只接受 CloudFront 轉送的請求（`X-Origin-Verify` 標頭），`api.handle_request` 在所有路由之前檢查。
   - Passkey 查詢：`passkeys.py`，以使用者的 access token 呼叫 `ListWebAuthnCredentials`（Cognito 沒有管理員版的 API，也不經過 IAM）。
   - 排程寄送邀請：`invitation_sender.py`。
   - AWS client 與設定集中在 `aws.py`，以 `@cache` 建立。
 - `web/`：原生 JavaScript，沒有建置步驟。
   - 載入順序為 LeoKit → `auth.js` → `common.js` → `admin.js` → `app.js`。
   - `web/vendor/leokit/` 是 vendored 的 LeoKit，不要手動修改，用 `scripts/update-leokit.sh <tag>` 更新。
-- `template.yaml`：SAM 範本，涵蓋 Lambda（python3.14、arm64）、API Gateway 加 Cognito authorizer、DynamoDB、S3、CloudFront 與 SSM。
+- `template.yaml`：SAM 範本，涵蓋 Lambda（python3.14、arm64）、API Gateway 加 Cognito authorizer、DynamoDB、S3、CloudFront、SSM 與 Secrets Manager。
 - `Makefile`：SAM（`BuildMethod: makefile`）建置 Lambda 套件時呼叫的目標。
 - `deploy/cd-bootstrap.yaml`、`scripts/bootstrap-cd.sh`：CD 用的 GitHub OIDC 部署角色、CloudFormation 執行角色，以及建置產物 bucket。
 - `.github/workflows/cd.yml`：push 到 main 時先呼叫 `ci.yml`，通過後部署到 GitHub Environment `production`。
@@ -111,13 +112,14 @@ CI（`.github/workflows/ci.yml`）會執行上面所有檢查，另外加上 act
 - 憑證不可以放進 GitHub（Secrets 或 Variables）、Lambda 環境變數、程式碼、log 或錯誤訊息。`.env`、`urls.json`、`web/config.json` 已列在 `.gitignore`。
 - 設定中的憑證欄位使用 `SecretStr`，不能出現在 `repr` 中。
 - `POST /api/invitation-requests` 是唯一不需要登入的 API（`template.yaml` 中唯一的 `Auth: Authorizer: NONE`，`tests/test_template.py` 檢查）。回應不能透露電子郵件是否已有帳號或已經申請過；只保存 IP 的雜湊值。新增不需要登入的 API 前先討論。
+- API 只接受經由 CloudFront 轉送的請求：CloudFront 以 `X-Origin-Verify` 標頭附加 Secrets Manager 產生的值（`OriginVerifySecret`），API Lambda 執行時讀取並比對。這個值不能寫進 log、錯誤訊息、Lambda 環境變數（只放 ARN）或程式碼。`apigw.client_ip` 信任 `X-Forwarded-For` 的前提就是這個檢查。
 - Web 的 access token 只以 `X-Cognito-Access-Token` 標頭交給 `GET /api/passkeys`；其他 API 一律以 ID token 驗證。API 不能把 access token 寫進 log 或錯誤訊息。
 - shell 腳本傳遞機密時，用 stdin 或暫存檔（例如 `curl --config -`、`aws ... file://`），不要放在指令參數。腳本不 `source` `.env`，只讀取需要的鍵。
 
 ## 測試
 
 - 使用 pytest，`asyncio_mode = "auto"`。httpx 以 `respx` mock，AWS 以 `moto` mock。
-- `tests/serverless/conftest.py` 提供 DynamoDB table、S3、SSM、`FakeClock`、`FakeLauncher` 等 fixture。
+- `tests/serverless/conftest.py` 提供 DynamoDB table、S3、SSM、`FakeClock`、`FakeLauncher` 等 fixture。API 測試的事件要帶 `ORIGIN_HEADERS`（CloudFront 附加的來源驗證標頭），否則會被拒絕。
 - Worker 透過 `serverless/aws.py` 取得的依賴，以 `monkeypatch.setattr(worker, "aws", SimpleNamespace(...))` 替換，寫法見 `tests/serverless/test_worker.py`。
 - Typer 的錯誤訊息放在 Rich 的框線中，CI 上會加色碼並依 80 欄斷行。比對這類訊息時使用 `tests/test_cli.py` 的 `_has_error`。
 - CLI 測試的輸出不是 terminal，不會顯示進度條。要測試進度條時設定 `TTY_COMPATIBLE=1`，並用 `tests/test_cli.py` 的 `progress_bars` fixture 檢查。

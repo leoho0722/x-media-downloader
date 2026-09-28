@@ -165,7 +165,7 @@ flowchart LR
     Browser["瀏覽器<br/>web/"] -->|"登入（Code + PKCE）"| Cognito["Cognito<br/>managed login<br/>密碼／Passkey"]
     Browser -->|HTTPS| CF["CloudFront"]
     CF -->|"/*"| WebBucket[("S3<br/>靜態網頁")]
-    CF -->|"/api/*（ID token）"| APIGW["API Gateway REST API<br/>Cognito authorizer"]
+    CF -->|"/api/*（ID token、來源驗證標頭）"| APIGW["API Gateway REST API<br/>Cognito authorizer"]
     APIGW -.->|驗證 token| Cognito
     APIGW --> ApiFn["API Lambda"]
     ApiFn -->|每人每日配額| Usage[("DynamoDB<br/>每日用量（TTL）")]
@@ -181,6 +181,7 @@ flowchart LR
     ApiFn -->|"邀請（管理後台）"| Invites[("DynamoDB<br/>邀請（TTL）")]
     ApiFn -->|"建立帳號、管理使用者"| Cognito
     ApiFn -.->|"更換 Bearer Token（管理後台）"| SSM
+    ApiFn -.->|"來源驗證值"| Secrets["Secrets Manager"]
     Cognito -->|寄信前| MessageFn["自訂訊息 Lambda<br/>附網址的邀請信"]
     MessageFn -->|記錄寄信數量| Usage
     Schedule["EventBridge<br/>每小時"] --> SenderFn["排程寄送 Lambda"]
@@ -265,7 +266,7 @@ GitHub Actions 以 **OIDC** 取得暫時的 AWS 憑證，GitHub 上不存放任�
 
 - **GitHub 的 OIDC provider**：帳號已經有時沿用。
 - **GitHub Actions 部署角色**：只有 `leoho0722/x-media-downloader` 在 `production` Environment 執行的 job 能取得。比對的是 GitHub OIDC token 的 `sub`，採用 GitHub 的 immutable 格式（名稱後面帶 owner 與 repository 的數字 ID：`repo:leoho0722@73574800/x-media-downloader@1390037948:environment:production`），名稱被別人重新註冊也無法冒用。只能對 `x-media-downloader` stack 建立與執行 change set、上傳建置產物、同步網頁 bucket 與清除 CloudFront 快取。
-- **CloudFormation 執行角色**：只有 CloudFormation 能取得，用來建立 `template.yaml` 的資源；IAM、Lambda、DynamoDB、S3、EventBridge、SSM 的權限限縮在這個 stack 建立的資源名稱。
+- **CloudFormation 執行角色**：只有 CloudFormation 能取得，用來建立 `template.yaml` 的資源；IAM、Lambda、DynamoDB、S3、EventBridge、SSM、Secrets Manager 的權限限縮在這個 stack 建立的資源名稱。
 - **SAM 建置產物 bucket**：30 天後自動刪除。
 
 注意：
@@ -318,9 +319,11 @@ scripts/update-leokit.sh v0.2.0   # 省略參數則重新建置 VERSION 記錄�
 
 ### API
 
+API 只接受經由 CloudFront（Web 網址的 `/api`）轉送的請求：CloudFront 轉送時附加 `X-Origin-Verify` 標頭，值是第一次部署時由 Secrets Manager 產生的亂數（`OriginVerifySecret`），API Lambda 在處理任何路由之前比對，不符時回應 `403`（`{"message": "請透過網站使用這個服務"}`）。因此知道 API Gateway 的網址（stack 輸出值 `ApiUrl`）也無法直接呼叫。
+
 除了 `POST /api/invitation-requests`，所有請求都需要在 `Authorization` 標頭帶上 Cognito 的 ID token；未登入或 token 無效回應 `401`，超過流量上限回應 `429`。
 
-`POST /api/invitation-requests`（**不需要登入**）：申請邀請，body 為 `{"email": "someone@example.com"}`，回應 `202` 與固定的訊息（`{"message": "已收到申請。…"}`），不透露電子郵件是否已有帳號或已經申請過。電子郵件格式不正確回應 `400`；同一個 IP 這個小時的申請次數已滿，或今天的申請名額已滿時回應 `429`。IP 取自 CloudFront 附加在 `X-Forwarded-For` 的值；直接呼叫 API Gateway 的網址時可以偽造，每日名額與管理員核准不受影響。
+`POST /api/invitation-requests`（**不需要登入**）：申請邀請，body 為 `{"email": "someone@example.com"}`，回應 `202` 與固定的訊息（`{"message": "已收到申請。…"}`），不透露電子郵件是否已有帳號或已經申請過。電子郵件格式不正確回應 `400`；同一個 IP 這個小時的申請次數已滿，或今天的申請名額已滿時回應 `429`。IP 取自 CloudFront 附加在 `X-Forwarded-For` 的值；請求一定經過 CloudFront（見上方），使用者無法偽造。
 
 `POST /api/jobs`：建立下載工作，回應 `202`，內容為工作狀態（同下方 `GET`）加上今天的配額 `quota`。body 的 `urls` 與 CLI 的 `urls.json` 相同（`urls.json` 可以直接當成 body），`include_quoted` 選填、預設 `false`；`urls` 可以放多則推文，一次請求建立一個工作、只扣 1 個每日配額，去除重複後最多 20 則。今天的工作數已達上限時回應 `429`：
 
@@ -460,6 +463,7 @@ fields @timestamp, level_label, logger, message
 | `logger.py` | XMDLogger：正體中文 log，terminal 文字／CloudWatch JSON |
 | `serverless/api.py` | 第二版 API Lambda：確認登入身分、建立／查詢工作、查詢配額 |
 | `serverless/apigw.py` | API Gateway 請求與回應的共用工具（JSON、錯誤、claims） |
+| `serverless/origin.py` | 確認 API 請求經由 CloudFront 轉送（比對 `X-Origin-Verify` 標頭） |
 | `serverless/admin_api.py` | 管理後台 API（限 `admins` 群組） |
 | `serverless/users.py` | Cognito 使用者管理：列出帳號、停用／啟用、管理員、重設密碼、登出所有裝置 |
 | `serverless/credentials.py` | X API Bearer Token 的狀態與更換（SSM SecureString） |
