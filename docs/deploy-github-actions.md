@@ -180,7 +180,7 @@ scripts/bootstrap-cd.sh "$AWS_REGION"
 | 資源 | 說明 |
 | --- | --- |
 | GitHub OIDC provider | 讓 GitHub Actions 以 OIDC token 換取暫時的 AWS 憑證。一個帳號只能有一個，腳本偵測到帳號已經有時會沿用；刪除 bootstrap stack 時會保留。 |
-| GitHub Actions 部署角色 | 只有 `leoho0722/x-media-downloader` 在 `production` Environment 執行的 job 能取得。只能部署 `x-media-downloader` stack、上傳建置產物、同步網頁 bucket 與清除 CloudFront 快取。 |
+| GitHub Actions 部署角色 | 只有 `leoho0722/x-media-downloader` 在 `production` Environment 執行的 job 能取得（以 repository 與 owner 的數字 ID 比對，見下方補充）。只能部署 `x-media-downloader` stack、上傳建置產物、同步網頁 bucket 與清除 CloudFront 快取。 |
 | CloudFormation 執行角色 | 只有 CloudFormation 能取得，用來建立 `template.yaml` 中的資源；IAM、Lambda、DynamoDB、S3 等權限限縮在這個 stack 建立的資源名稱。 |
 | SAM 建置產物 bucket | 存放每次部署上傳的 Lambda 套件，30 天後自動刪除。 |
 
@@ -191,6 +191,12 @@ scripts/bootstrap-cd.sh "$AWS_REGION"
   AWS_DEPLOY_ROLE_ARN         arn:aws:iam::123456789012:role/xmd-github-cd-GitHubDeployRole-AbCdEf
   AWS_CFN_EXECUTION_ROLE_ARN  arn:aws:iam::123456789012:role/xmd-github-cd-CloudFormationExecutionRole-GhIjKl
   SAM_ARTIFACTS_BUCKET        xmd-github-cd-artifactsbucket-mnopqr
+```
+
+最後一段是部署角色接受的 OIDC token `sub`，CD 無法取得部署角色時用來比對（見 15.1）：
+
+```text
+  repo:leoho0722@73574800/x-media-downloader@1390037948:environment:production
 ```
 
 之後忘記這些值時，可以在 CloudShell 查詢：
@@ -205,16 +211,19 @@ aws cloudformation describe-stacks \
 補充：
 
 - 腳本可以重複執行（沿用第一次對 OIDC provider 的選擇），沒有變更時不會做任何事；修改 `deploy/cd-bootstrap.yaml` 後重新執行即可更新（見 14.5）。
-- fork 到其他 repository、改用其他 Environment 或 stack 名稱時，以環境變數指定：
+- 部署角色比對的是 GitHub 簽發的 OIDC token 中的 `sub`。GitHub 從 2026-07-15 起，新建立（以及改名、移轉）的 repository 使用 immutable 格式：owner 與 repository 名稱後面以 `@` 接上數字 ID，例如 `repo:leoho0722@73574800/x-media-downloader@1390037948:environment:production`。repository 名稱之後被別人重新註冊，ID 也不會相同，因此無法冒用。腳本預設使用這個 repository 的 owner ID `73574800` 與 repository ID `1390037948`；repository **改名或移轉**後 `sub` 中的名稱會改變，要重新執行 bootstrap。
+- fork 到其他 repository、改用其他 Environment 或 stack 名稱時，以環境變數指定。指定 `GITHUB_REPOSITORY` 時必須一併指定該 repository 的 owner ID 與 repository ID：
 
   ```bash
   GITHUB_REPOSITORY=<owner>/<repo> \
+  GITHUB_OWNER_ID=<owner ID> \
+  GITHUB_REPOSITORY_ID=<repository ID> \
   GITHUB_ENVIRONMENT=production \
   STACK_NAME=x-media-downloader \
   scripts/bootstrap-cd.sh "$AWS_REGION"
   ```
 
-  `STACK_NAME` 請使用小寫英數字與 `-`，且第 7 節的 GitHub 變數 `STACK_NAME` 要設成相同的值。
+  兩個 ID 可以在已登入 GitHub CLI 的電腦查詢：`gh api repos/<owner>/<repo> --jq '.owner.id, .id'`（第一行是 owner ID，第二行是 repository ID）。`STACK_NAME` 請使用小寫英數字與 `-`，且第 7 節的 GitHub 變數 `STACK_NAME` 要設成相同的值。
 
 ---
 
@@ -379,11 +388,11 @@ fields @timestamp, level, logger, message
 
 要看更詳細的 log，在 `SAM_PARAMETER_OVERRIDES` 加上 `LogLevel=DEBUG` 後重新執行 CD；看完後改成 `LogLevel=INFO` 再執行一次（只刪除這一項不會改回來，見第 8 節）。
 
-### 14.5 調整 CD 的 AWS 權限
+### 14.5 更新 CD 的 AWS 資源（bootstrap）
 
-`template.yaml` 使用新的 AWS 服務（或部署時遇到權限不足）時：
+`template.yaml` 使用新的 AWS 服務、部署時遇到權限不足，或 `deploy/cd-bootstrap.yaml` 有其他變更（例如部署角色的信任條件）時：
 
-1. 以 Pull Request 在 `deploy/cd-bootstrap.yaml` 的 `CloudFormationExecutionRole` 加上對應的權限，並合併到 `main`。
+1. （權限不足時）以 Pull Request 在 `deploy/cd-bootstrap.yaml` 的 `CloudFormationExecutionRole` 加上對應的權限，並合併到 `main`。
 2. 在 CloudShell 更新程式碼並重新執行 bootstrap：
 
    ```bash
@@ -408,7 +417,7 @@ CD 使用的工具版本寫在 `.github/workflows/cd.yml`（SAM CLI、uv、各�
 | --- | --- |
 | CD 成功，但出現「略過部署」警告 | 還沒設定 `production` Environment 的變數（第 7 節）。設定後手動執行 CD。 |
 | CD 失敗：「部署設定不完整」 | 只設定了部分變數，依錯誤訊息補上缺少的變數。 |
-| `Not authorized to perform sts:AssumeRoleWithWebIdentity` | 部署角色只允許 bootstrap 時指定的 repository 與 Environment。確認 Environment 名稱是 `production`、repository 名稱正確（fork 後需要以 `GITHUB_REPOSITORY` 重新 bootstrap），以及 `AWS_DEPLOY_ROLE_ARN` 沒有貼錯。 |
+| `Not authorized to perform sts:AssumeRoleWithWebIdentity` | job 的 OIDC token `sub` 與部署角色接受的不同。比對失敗 job 中「顯示 OIDC token 的 sub」印出的值，與 bootstrap 最後印出的值（或 stack `xmd-github-cd` 的輸出值 `DeployRoleSubject`）：<br>・stack `xmd-github-cd` 沒有輸出值 `DeployRoleSubject`：部署角色是以舊版的 bootstrap 建立的，只接受沒有數字 ID 的舊格式（`repo:leoho0722/x-media-downloader:…`）。依 14.5 的第 2、3 步更新程式碼並重新執行 bootstrap，再重新執行 CD。<br>・Environment 名稱不同（例如大小寫）：Environment 要命名為 `production`。<br>・repository 名稱或 ID 不同：fork、改名或移轉後，依第 6 節的補充以 `GITHUB_REPOSITORY`、`GITHUB_OWNER_ID`、`GITHUB_REPOSITORY_ID` 重新 bootstrap。<br>兩者相同時，確認 `AWS_DEPLOY_ROLE_ARN` 沒有貼錯。 |
 | `Could not load credentials` 或區域錯誤 | `AWS_REGION` 必須與 bootstrap 時的區域相同。 |
 | Actions 頁面沒有「Run workflow」按鈕 | `cd.yml` 還不在 `main` 上。先合併 Pull Request。 |
 | 部署 job 一直顯示 Waiting | Environment 設定了 Required reviewers，需要核准；或 **Deployment branches** 不允許目前的分支。 |

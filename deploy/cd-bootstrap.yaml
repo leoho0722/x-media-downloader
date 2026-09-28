@@ -10,6 +10,19 @@ Parameters:
     Default: leoho0722/x-media-downloader
     AllowedPattern: "^[A-Za-z0-9_.\\-]+/[A-Za-z0-9_.\\-]+$"
     Description: 允許部署的 GitHub repository（owner/repo）。
+  GitHubOwnerId:
+    Type: String
+    Default: "73574800"
+    AllowedPattern: "^[0-9]+$"
+    Description: >-
+      GitHubRepository 的 owner（使用者或組織）的數字 ID；GitHub OIDC token
+      的 sub 帶有這個 ID。
+  GitHubRepositoryId:
+    Type: String
+    Default: "1390037948"
+    AllowedPattern: "^[0-9]+$"
+    Description: >-
+      GitHubRepository 的數字 ID；GitHub OIDC token 的 sub 帶有這個 ID。
   GitHubEnvironment:
     Type: String
     Default: production
@@ -225,8 +238,15 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                # 只允許這個 repository 在指定 Environment 執行的 job。
-                token.actions.githubusercontent.com:sub: !Sub "repo:${GitHubRepository}:environment:${GitHubEnvironment}"
+                # 只允許這個 repository 在指定 Environment 執行的 job。GitHub
+                # 從 2026-07-15 起，新建立（以及改名、移轉）的 repository 的
+                # sub 為 immutable 格式：owner 與 repository 名稱後面以「@」
+                # 接上數字 ID，名稱被別人重新註冊也無法冒用。與輸出值
+                # DeployRoleSubject 相同。
+                token.actions.githubusercontent.com:sub: !Sub
+                  - "repo:${Owner}@${GitHubOwnerId}/${Name}@${GitHubRepositoryId}:environment:${GitHubEnvironment}"
+                  - Owner: !Select [0, !Split ["/", !Ref GitHubRepository]]
+                    Name: !Select [1, !Split ["/", !Ref GitHubRepository]]
       Policies:
         - PolicyName: deploy
           PolicyDocument:
@@ -300,6 +320,14 @@ Outputs:
   DeployRoleArn:
     Description: GitHub 變數 AWS_DEPLOY_ROLE_ARN
     Value: !GetAtt GitHubDeployRole.Arn
+  DeployRoleSubject:
+    Description: >-
+      部署角色接受的 OIDC token sub；CD 無法取得角色時，與 CD 記錄中顯示的
+      sub 比對
+    Value: !Sub
+      - "repo:${Owner}@${GitHubOwnerId}/${Name}@${GitHubRepositoryId}:environment:${GitHubEnvironment}"
+      - Owner: !Select [0, !Split ["/", !Ref GitHubRepository]]
+        Name: !Select [1, !Split ["/", !Ref GitHubRepository]]
   CloudFormationExecutionRoleArn:
     Description: GitHub 變數 AWS_CFN_EXECUTION_ROLE_ARN
     Value: !GetAtt CloudFormationExecutionRole.Arn

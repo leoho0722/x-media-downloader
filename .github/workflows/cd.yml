@@ -84,11 +84,44 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: aws-actions/configure-aws-credentials@v6.3.0
+        id: aws
         if: steps.config.outputs.ready == 'true'
         with:
           aws-region: ${{ vars.AWS_REGION }}
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           role-session-name: x-media-downloader-cd-${{ github.run_id }}
+
+      # 無法取得部署角色時，印出這個 job 的 OIDC token 的 sub（不印出 token
+      # 本身），與 bootstrap 輸出的 DeployRoleSubject 比對。
+      - name: 顯示 OIDC token 的 sub
+        if: failure() && steps.aws.outcome == 'failure'
+        run: |
+          python3 - <<'PYTHON'
+          import base64
+          import json
+          import os
+          import urllib.request
+
+          request = urllib.request.Request(
+              os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+              + "&audience=sts.amazonaws.com",
+              headers={
+                  "Authorization": "Bearer "
+                  + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"],
+              },
+          )
+          with urllib.request.urlopen(request) as response:
+              token = json.load(response)["value"]
+          payload = token.split(".")[1]
+          claims = json.loads(
+              base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+          )
+          print(
+              "::error title=無法取得部署角色::這個 job 的 OIDC token 的 sub 為 "
+              f"{claims['sub']}。與 bootstrap 輸出的 DeployRoleSubject 不同時，"
+              "請依 docs/deploy-github-actions.md 的疑難排解處理。"
+          )
+          PYTHON
 
       - name: 建置並部署
         if: steps.config.outputs.ready == 'true'
