@@ -71,7 +71,7 @@ CI（`.github/workflows/ci.yml`）會執行上面所有檢查，另外加上 act
   - 排程寄送邀請：`invitation_sender.py`。
   - AWS client 與設定集中在 `aws.py`，以 `@cache` 建立。
 - `web/`：原生 JavaScript，沒有建置步驟。
-  - 載入順序為 LeoKit → `auth.js` → `common.js` → `admin.js` → `app.js`。
+  - 載入順序為 LeoKit → `auth.js` → `common.js` → `admin.js` → `url-list.js` → `app.js`。
   - `web/vendor/leokit/` 是 vendored 的 LeoKit，不要手動修改，用 `scripts/update-leokit.sh <tag>` 更新。
 - `template.yaml`：SAM 範本，涵蓋 Lambda（python3.14、arm64）、API Gateway 加 Cognito authorizer、DynamoDB、S3、CloudFront、SSM 與 Secrets Manager。
 - `Makefile`：SAM（`BuildMethod: makefile`）建置 Lambda 套件時呼叫的目標。
@@ -86,6 +86,7 @@ CI（`.github/workflows/ci.yml`）會執行上面所有檢查，另外加上 act
   - 使用者按下「全部下載」或「下載選取的」之後，Worker 才依清單從 X 的 CDN 下載，打包成 `archives/{job_id}/{selection_id}.zip`。
   - 下載失敗的檔案會略過，並記錄在 `failures`。
   - 打包進度（`progress`）最多每 2 秒寫入一次；網頁輪詢時顯示進度條。
+- **推文網址規則**：後端的 `tweet_url.parse_tweet_id` 與網頁的 `url-list.js`（`parseTweetId`）使用相同規則，修改時兩邊要一起改。網頁的網址輸入框上限取自 `GET /api/quota` 的 `max_tweets_per_job`（部署參數 `MaxTweetsPerJob`）。
 - **下載請求格式**：兩者都由 `download_request.py` 驗證。
   - `POST /api/jobs` 的 body 為 `{"urls": [...], "include_quoted": false}`。
   - CLI 的 `urls.json` 只能是 `{"urls": [...]}`，有其他欄位時拒絕；是否下載被引用推文由 `--include-quoted` 決定。

@@ -4,6 +4,18 @@
 
 格式參考 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，版本號遵循 [Semantic Versioning](https://semver.org/)，對應的 Git tag 為 `release-v<版本>`。
 
+## [0.3.0] - 2026-09-30
+
+### 變更
+
+- Web：推文網址改為一格一則（`web/url-list.js` 的 `TweetUrlList`），取代原本每行一個網址的多行文字框
+  - 貼上網址或按 Enter 且網址有效時，自動新增下一格並把焦點移過去；網址無效時留在原本那一格、顯示錯誤並選取內容，直接貼上就能取代。在既有內容中間貼上時照瀏覽器預設處理。空白的最後一格按 Enter 會送出表單；輸入法組字中的 Enter 不處理
+  - 一次貼上多個網址時自動拆成多格：逐行以空白與逗號（含全形與頓號）分開，只取出有效的推文網址或 ID（同一行的其他文字略過）；一行中沒有有效網址時整行放進一格並標示錯誤。重複的推文與超過上限的部分不加入，並在清單下方說明
+  - 每格右側有移除按鈕，只剩一格時改為清空內容；清單上方顯示「已填／上限」的計數。與前面的格子是同一則推文時標示重複（以推文 ID 比對，不同網址形式也算）
+  - 網址規則與後端的 `tweet_url.parse_tweet_id` 相同（`parseTweetId`），送出後仍由伺服器驗證；後端回報的無效網址標示在對應的格子
+  - 上限跟著部署參數 `MaxTweetsPerJob`：取得 `GET /api/quota` 的回應前先使用預設的 20；上限在輸入後變小時不刪除內容，送出時提示
+- API：`GET /api/quota` 另外回傳 `max_tweets_per_job`（`MaxTweetsPerJob` 的值）。沒有新的 AWS 資源或權限，CD 不需要重新執行 bootstrap
+
 ## [0.2.0] - 2026-09-28
 
 ### 新增
@@ -93,6 +105,7 @@
 - uv、ruff、pytest（respx、moto）與 Dev Container
 - CI：ruff、pytest、cfn-lint、actionlint、shellcheck 與 Web 的 JavaScript 語法檢查
 
+[0.3.0]: https://github.com/leoho0722/x-media-downloader/releases/tag/release-v0.3.0
 [0.2.0]: https://github.com/leoho0722/x-media-downloader/releases/tag/release-v0.2.0
 [0.1.1]: https://github.com/leoho0722/x-media-downloader/releases/tag/release-v0.1.1
 [0.1.0]: https://github.com/leoho0722/x-media-downloader/releases/tag/release-v0.1.0

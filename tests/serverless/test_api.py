@@ -425,9 +425,28 @@ def test_get_quota(dependencies: ApiDependencies) -> None:
         "used": 1,
         "remaining": 1,
         "resets_at": "2026-09-28T00:00:00+08:00",
+        "max_tweets_per_job": 20,
     }
     # 查詢不會用掉配額。
     assert _body(handle_request(event, dependencies))["used"] == 1
+
+
+def test_get_quota_follows_max_tweets_per_job(
+    dependencies: ApiDependencies,
+) -> None:
+    settings = dependencies.settings.model_copy(
+        update={"max_tweets_per_job": 5}
+    )
+    event = {
+        "httpMethod": "GET",
+        "resource": "/api/quota",
+        "headers": ORIGIN_HEADERS,
+        "requestContext": _request_context(USER),
+    }
+
+    response = handle_request(event, replace(dependencies, settings=settings))
+
+    assert _body(response)["max_tweets_per_job"] == 5
 
 
 def _get_passkeys(

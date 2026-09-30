@@ -1,4 +1,8 @@
-"""把使用者輸入（推文網址或 ID）解析成推文 ID。"""
+"""把使用者輸入（推文網址或 ID）解析成推文 ID。
+
+網頁的 ``web/url-list.js``（``parseTweetId``）以相同規則先行檢查，修改時
+兩邊要一起改。
+"""
 
 import re
 from collections.abc import Iterable

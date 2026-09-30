@@ -124,6 +124,56 @@ body {
   color: var(--text-secondary);
 }
 
+/* ── 推文網址清單：一格一則，右側為移除按鈕 ───────────────── */
+
+.url-list__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--spacing-8);
+}
+
+.url-list__count {
+  color: var(--text-secondary);
+}
+
+.url-list__count--over {
+  color: var(--danger-ink);
+}
+
+.url-list__rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-8);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.url-row__line {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-4);
+}
+
+.url-row__line .lk-field__wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* 只有圖示的正方形按鈕，高度與輸入框相同。 */
+.url-row__remove {
+  flex: none;
+  width: var(--control-h-md);
+  padding-inline: 0;
+  color: var(--text-secondary);
+}
+
+/* 最後一格空白時沒有東西可以移除：保留位置，讓每一格的寬度一致。 */
+.url-row__remove--hidden {
+  visibility: hidden;
+}
+
 
 .noscript {
   max-width: var(--content-max);

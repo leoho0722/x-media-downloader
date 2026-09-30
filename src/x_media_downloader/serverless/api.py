@@ -12,7 +12,8 @@
   ``{"keys": ["alice/100/image_1.jpg"]}``。
 - ``GET /api/jobs/{job_id}/selections/{selection_id}``：查詢打包狀態；
   完成後附上 zip 下載連結。
-- ``GET /api/quota``：查詢今天剩餘的下載工作數量。
+- ``GET /api/quota``：查詢今天剩餘的下載工作數量，另外附上每個工作最多
+  可包含的推文數（``max_tweets_per_job``，網頁以此決定網址輸入框的上限）。
 - ``GET /api/passkeys``：查詢使用者是否已經註冊 Passkey；以
   ``X-Cognito-Access-Token`` 標頭帶入使用者的 access token（見
   :mod:`passkeys`），回應為 ``{"registered": true}``。
@@ -267,8 +268,7 @@ def handle_request(
                 ):
                     return _get_selection(event, dependencies, user)
                 case ("GET", "/api/quota"):
-                    quota = dependencies.usage.current(user)
-                    return json_response(200, quota.to_payload())
+                    return _get_quota(dependencies, user)
                 case ("GET", "/api/passkeys"):
                     return _get_passkeys(event, dependencies)
                 case (_, str() as path) if path.startswith(ADMIN_PREFIX):
@@ -308,6 +308,18 @@ def _request_invitation(
         raise ApiError(429, "今天的申請名額已滿，請明天再試") from exc
     logger.info("收到邀請申請", email=email, outcome=outcome.value)
     return json_response(202, {"message": REQUEST_RECEIVED_MESSAGE})
+
+
+def _get_quota(dependencies: ApiDependencies, user: str) -> Response:
+    """回應今天的配額與每個工作的推文上限（不會扣除配額）。"""
+    quota = dependencies.usage.current(user)
+    return json_response(
+        200,
+        {
+            **quota.to_payload(),
+            "max_tweets_per_job": dependencies.settings.max_tweets_per_job,
+        },
+    )
 
 
 def _get_passkeys(

@@ -25,8 +25,11 @@ const ADMIN_ROUTE = /^#admin(?:\/([a-z-]+))?$/;
 /** 在 localStorage 記錄「不再顯示 Passkey 提示」時使用的鍵。 */
 const PASSKEY_TIP_STORAGE_KEY = "xmd.passkeyTipDismissed";
 
-/** 每個工作最多可包含的推文數，需與後端設定一致。 */
-const MAX_URLS = 20;
+/**
+ * 每個工作最多可包含的推文數：部署參數 `MaxTweetsPerJob` 的預設值。
+ * 取得 `GET /api/quota` 的回應後改用伺服器的設定。
+ */
+const DEFAULT_MAX_URLS = 20;
 
 /** 第一次輪詢前等待的毫秒數；之後每次增加相同間隔。 */
 const POLL_STEP_MS = 2000;
@@ -57,13 +60,10 @@ const STATUS_BADGES = {
 
 /** 頁面上的元件與狀態。 */
 const ui = {
-  /** 推文網址欄位。 */
-  urls: new FieldSlot({
-    id: "urls",
-    label: "推文網址",
-    multiline: true,
-    placeholder: "例：https://x.com/someone/status/1234567890123456789",
-    help: `每行一個推文網址或 ID，最多 ${MAX_URLS} 則。`,
+  /** 推文網址清單：一格一則，填滿時把焦點移到送出按鈕。 */
+  urls: new TweetUrlList({
+    max: DEFAULT_MAX_URLS,
+    onFull: () => ui.submit.focus(),
   }),
   /** 「一併下載被引用推文的媒體」勾選框。 */
   includeQuoted: LK.Checkbox({
@@ -151,28 +151,16 @@ function setSubmitPrimary(primary) {
  * @returns {null | {urls: string[]}} 驗證通過的內容。
  */
 function validateForm() {
-  const urls = parseLines(ui.urls.value);
-
-  let urlsError = "";
-  if (urls.length === 0) {
-    urlsError = "還沒有輸入推文網址，請至少貼上一則。";
-  } else if (urls.length > MAX_URLS) {
-    urlsError = `一次最多 ${MAX_URLS} 則推文，請分批下載。`;
-  }
-
-  ui.urls.setError(urlsError);
-  if (urlsError) {
-    ui.urls.input.focus();
-    return null;
-  }
-  return { urls };
+  const urls = ui.urls.check();
+  return urls === null ? null : { urls };
 }
 
 /**
- * 顯示今天剩餘的配額。
+ * 顯示今天剩餘的配額；`GET /api/quota` 的回應另外帶有每個工作的推文上限。
  * @param {any} quota API 回傳的配額狀態；無法取得時為 `null`。
  */
 function renderQuota(quota) {
+  ui.urls.setMax(quota?.max_tweets_per_job);
   if (!quota || !Number.isFinite(quota.remaining)) {
     ui.quota.textContent = "";
     return;
@@ -750,9 +738,7 @@ function showError(error, jobCreated) {
     renderQuota(error.quota);
   }
   if (error instanceof ApiError && error.status === 400) {
-    const hint = error.invalid.length ? "請修正後重新送出。" : "";
-    ui.urls.setError(`${sentence(error.message)}${hint}`);
-    ui.urls.input.focus();
+    ui.urls.showServerError(error.message, error.invalid);
     return;
   }
   const tone =
