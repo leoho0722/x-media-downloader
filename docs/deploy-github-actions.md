@@ -460,6 +460,7 @@ aws cloudformation describe-stack-events \
 | 症狀 | 原因與處理 |
 | --- | --- |
 | 部署後網頁仍是舊版 | CloudFront 清除快取需要幾分鐘；或瀏覽器快取，強制重新整理（Ctrl/Cmd + Shift + R）。 |
+| 加到主畫面的網頁 App 打開後一片空白，用瀏覽器打開卻正常 | 網頁 App 沿用了更新前快取的舊檔案（0.3.1 以前的部署沒有設定 `Cache-Control`）。刪除主畫面的圖示後，從瀏覽器重新加入即可；0.3.1 起每次打開都會確認是否有新版。 |
 | 登入時出現 `redirect_mismatch` | 不是從 CloudFront 網址開啟。若使用自訂網域，以參數 `ExtraCallbackUrl` 加入該網址（結尾需有 `/`）。 |
 | 下載工作一開始就失敗：「發生未預期的錯誤」 | 多半是還沒設定 Bearer Token，依第 12 節設定。Worker 的 log 會出現 `ParameterNotFound`。 |
 | 下載工作失敗，訊息含 `HTTP 401` | Bearer Token 無效或已在 X Developer Console 重新產生，依 14.3 更換。 |
