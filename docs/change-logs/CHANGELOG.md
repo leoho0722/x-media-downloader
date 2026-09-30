@@ -4,6 +4,16 @@
 
 格式參考 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，版本號遵循 [Semantic Versioning](https://semver.org/)，對應的 Git tag 為 `release-v<版本>`。
 
+## [0.3.1] - 2026-09-30
+
+### 修正
+
+- Web：以「加入主畫面」的網頁 App（iOS）打開時，0.3.0 更新後畫面一片空白。網頁檔案原本上傳時沒有 `Cache-Control`，瀏覽器依最後修改時間自行快取數小時；網頁 App 的快取與 Safari 分開，更新後沿用舊的 `index.html`（沒有載入新增的 `url-list.js`）卻取得新的 `app.js`，`TweetUrlList` 未定義而整個程式沒有執行
+  - `scripts/deploy.sh` 上傳網頁檔案時一律加上 `Cache-Control: no-cache`：瀏覽器每次載入都向 CloudFront 確認有沒有新版，沒有變更時只回應 `304`、不重新下載
+  - `aws s3 sync` 會略過沒有變更的檔案（這些檔案就不會加上標頭），改為先以 `aws s3 cp --recursive` 上傳全部檔案，再以 `sync --delete` 刪除已經不存在的檔案
+  - 已經出現空白的網頁 App，刪除主畫面的圖示後重新加入即可恢復；0.3.1 部署後，舊的快取過期（最多數小時）也會恢復
+  - 新增 `tests/test_deploy_script.py`：以假的 sam、uv、aws 執行部署腳本，檢查上傳的參數與順序
+
 ## [0.3.0] - 2026-09-30
 
 ### 變更
@@ -105,6 +115,7 @@
 - uv、ruff、pytest（respx、moto）與 Dev Container
 - CI：ruff、pytest、cfn-lint、actionlint、shellcheck 與 Web 的 JavaScript 語法檢查
 
+[0.3.1]: https://github.com/leoho0722/x-media-downloader/releases/tag/release-v0.3.1
 [0.3.0]: https://github.com/leoho0722/x-media-downloader/releases/tag/release-v0.3.0
 [0.2.0]: https://github.com/leoho0722/x-media-downloader/releases/tag/release-v0.2.0
 [0.1.1]: https://github.com/leoho0722/x-media-downloader/releases/tag/release-v0.1.1

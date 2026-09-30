@@ -57,7 +57,7 @@ GitHub Actions 自動部署另外會建立 stack `xmd-github-cd`（GitHub OIDC p
 
 | 腳本 | 用途 | 用在 | 可用的環境變數 |
 | --- | --- | --- | --- |
-| `scripts/deploy.sh [sam deploy 參數]` | 建置、部署、產生 `web/config.json`、同步網頁 | 本地部署；CD 也以 `SAM_CONFIG_ENV=ci` 執行 | `STACK_NAME`、`SAM_CONFIG_ENV` |
+| `scripts/deploy.sh [sam deploy 參數]` | 建置、部署、產生 `web/config.json`、同步網頁（加上 `Cache-Control: no-cache`） | 本地部署；CD 也以 `SAM_CONFIG_ENV=ci` 執行 | `STACK_NAME`、`SAM_CONFIG_ENV` |
 | `scripts/put-bearer-token.sh [.env 檔案]` | 把 `.env` 中 Prod 的 Bearer Token（或以 Consumer Key 與 Secret 換取）存進 SSM | 本地部署 | `BEARER_TOKEN_PARAMETER`（預設 `/x-media-downloader/x-api-bearer-token`） |
 | `scripts/bootstrap-cd.sh <區域>` | 建立 CD 的 AWS 資源（一次） | GitHub Actions | `BOOTSTRAP_STACK_NAME`（預設 `xmd-github-cd`）、`STACK_NAME`、`GITHUB_REPOSITORY`（需同時指定 `GITHUB_OWNER_ID`、`GITHUB_REPOSITORY_ID`）、`GITHUB_ENVIRONMENT` |
 | `scripts/invite-user.sh <email>...` | 邀請使用者（第一位管理員用） | 兩者 | `STACK_NAME` |

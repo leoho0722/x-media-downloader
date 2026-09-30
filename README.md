@@ -308,7 +308,7 @@ GitHub Actions 以 **OIDC** 取得暫時的 AWS 憑證，GitHub 上不存放任�
 - 是否為管理員由 API 依驗證過的 token 判斷，前端只用來決定是否顯示。
 - 因為 token 存在 `localStorage`，頁面以 Content-Security-Policy 限制只能載入本站的程式與樣式，並只允許連線到本站與 Cognito；圖片另外允許 Gallery 縮圖所在的 `pbs.twimg.com`。
 
-`web/config.json` 由部署腳本產生、不進版控，格式見 `web/config.example.json`。其中的 `version` 取自 `pyproject.toml`（`uv version --short`），顯示在頁首標題右側；沒有或格式不正確時不顯示。
+`web/config.json` 由部署腳本產生、不進版控，格式見 `web/config.example.json`。部署腳本上傳網頁檔案時一律加上 `Cache-Control: no-cache`，瀏覽器（包含加到主畫面的網頁 App）每次載入都會確認有沒有新版，更新後不會混用新舊檔案。其中的 `version` 取自 `pyproject.toml`（`uv version --short`），顯示在頁首標題右側；沒有或格式不正確時不顯示。
 
 登入畫面（`app.js`）另有「申請邀請」：輸入電子郵件後不帶任何 token 送出，成功時在畫面上方顯示「已送出申請」；超過申請次數或當天名額已滿時在對話框中提示。
 

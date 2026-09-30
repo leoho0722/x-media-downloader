@@ -39,7 +39,17 @@ cat >web/config.json <<JSON
 }
 JSON
 
+# 網頁檔案一律加上 Cache-Control: no-cache：瀏覽器（包含加到主畫面的網頁 App）
+# 每次載入都向 CloudFront 確認有沒有新版，沒有變更時只回應 304、不重新下載。
+# 沒有這個標頭時，瀏覽器會自行快取數小時，部署後可能混用舊的 index.html 與新的
+# app.js，程式載入失敗而一片空白。
+# sync 會略過沒有變更的檔案（這些檔案就不會加上標頭），因此先以 cp 上傳全部
+# 檔案，再以 sync 刪除已經不存在的檔案。
+aws s3 cp web/ "s3://${web_bucket}/" --recursive \
+  --cache-control "no-cache" \
+  --exclude "config.example.json"
 aws s3 sync web/ "s3://${web_bucket}/" --delete \
+  --cache-control "no-cache" \
   --exclude "config.example.json"
 aws cloudfront create-invalidation \
   --distribution-id "${distribution_id}" \
