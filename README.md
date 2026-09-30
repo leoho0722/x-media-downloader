@@ -251,7 +251,7 @@ Cognito 登入頁使用前綴網域 `xmd-<帳號 ID>.auth.<區域>.amazoncognito
 | `InvitationRequestsPerIpPerHour` | `3` | 同一個 IP 每小時可以在登入畫面申請邀請的次數 |
 | `InvitationRequestDailyLimit` | `20` | 整個服務每天可以接受的邀請申請數量 |
 | `ApiRateLimit` / `ApiBurstLimit` | `5` / `10` | 整個 API 的每秒請求數與瞬間請求數上限（所有使用者共用） |
-| `MaxTweetsPerJob` | `20` | 每個工作最多推文數 |
+| `MaxTweetsPerJob` | `20` | 每個工作最多推文數（Web 的網址輸入框也以此為上限） |
 | `ArchiveRetentionDays` | `1` | 媒體清單、zip 檔與工作紀錄保留天數 |
 | `DownloadUrlExpiresSeconds` | `3600` | 下載連結有效秒數 |
 | `WorkerMemorySize` | `1024` | Worker 記憶體（MB） |
@@ -281,7 +281,8 @@ GitHub Actions 以 **OIDC** 取得暫時的 AWS 憑證，GitHub 上不存放任�
 
 - `web/vendor/leokit/`：LeoKit **v0.1.0**（目前最新版）的建置產物：`tokens.css`（語意 token）、`leokit.css`（`.lk-*` 元件樣式）、`leokit.iife.js`（`window.LeoKit` 元件工廠）。
 - 畫面全部由 LeoKit 元件組成：`AppBar`、`Card`、`EmptyState`、`Tip`、`TextField`、`Checkbox`、`Button`、`Spinner`、`Badge`、`Progress`、`Banner`、`List`／`ListRow`；管理後台另外使用 `Table`、`Chip`、`Tabs`、`Combobox`、`Dialog`。
-- 檔案：`auth.js`（登入）、`common.js`（API 呼叫、欄位、對話框等共用工具）、`admin.js`（管理後台）、`app.js`（下載頁、Gallery、登入畫面與路由）。
+- 檔案：`auth.js`（登入）、`common.js`（API 呼叫、欄位、對話框等共用工具）、`admin.js`（管理後台）、`url-list.js`（下載頁的推文網址清單）、`app.js`（下載頁、Gallery、登入畫面與路由）。
+- **推文網址清單**（`url-list.js`）：一格一則。貼上網址或按 Enter 且網址有效時，自動新增下一格並把焦點移過去；網址無效時留在原地並顯示錯誤。一次貼上多個網址時逐行取出其中的推文網址，自動拆成多格（重複的推文與超過上限的部分不加入，並在清單下方說明）。每格右側有移除按鈕，上方顯示「已填／上限」。網址規則與後端的 `tweet_url` 相同，上限取自 `GET /api/quota` 的 `max_tweets_per_job`（部署參數 `MaxTweetsPerJob`）。
 - **Gallery**：工作完成後依媒體清單以縮圖網格列出所有檔案（影片與 GIF 標示種類與長度，縮圖載入失敗時改顯示種類）。每個縮圖都是可切換的按鈕（`aria-pressed`，鍵盤也能勾選），有「全選」與「取消全選」。沒有勾選時「全部下載（zip）」是主要按鈕；勾選後改由「下載選取的 N 個」擔任主要按鈕，畫面上只有一個主要按鈕。按下後才請後端下載並打包 zip，打包期間按鈕顯示載入狀態，另一個下載按鈕暫時停用，下方顯示進度條：下載中為百分比與「已下載 3/10 個檔案」，Worker 還沒開始或正在打包 zip 時改為不確定的進度條（超過 1 秒才顯示，已打包過的檔案組不會閃現）；部分檔案下載失敗時以警告列出。
 - 主題跟隨系統的淺色／深色設定；深色主題的卡片改用 flat（LeoKit Card 規範）。
 - 依 LeoKit 規範處理：欄位錯誤態（紅框加圖示加文字，焦點移到錯誤欄位）、狀態以圖示加文字的 `Badge` 表達、超過 1 秒才顯示進度條、畫面上只保留一個主要按鈕。
@@ -338,7 +339,11 @@ API 只接受經由 CloudFront（Web 網址的 `/api`）轉送的請求：CloudF
 }
 ```
 
-`GET /api/quota`：查詢今天的配額（不會扣除），格式同上方的 `quota`。
+`GET /api/quota`：查詢今天的配額（不會扣除），格式同上方的 `quota`，另外附上每個工作最多可包含的推文數 `max_tweets_per_job`（部署參數 `MaxTweetsPerJob`，Web 以此決定網址輸入框的上限）：
+
+```json
+{"limit": 20, "used": 3, "remaining": 17, "resets_at": "2026-09-28T00:00:00+08:00", "max_tweets_per_job": 20}
+```
 
 `GET /api/passkeys`：查詢自己是否已經註冊 Passkey，回應 `{"registered": true}` 或 `{"registered": false}`。除了 ID token，還要以 `X-Cognito-Access-Token` 標頭帶上 access token（Cognito 的 `ListWebAuthnCredentials` 只接受 access token，API 不會把它寫進 log）。缺少標頭回應 `400`，access token 無效或已撤銷回應 `401`，Cognito 暫時無法使用時回應 `502`。
 

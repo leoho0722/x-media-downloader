@@ -1,6 +1,6 @@
 [project]
 name = "x-media-downloader"
-version = "0.2.0"
+version = "0.3.0"
 description = "Download the highest-quality photos and videos from X posts."
 readme = "README.md"
 license = "MIT"

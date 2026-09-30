@@ -71,7 +71,7 @@ Parameters:
     Default: 20
     MinValue: 1
     MaxValue: 100
-    Description: 每個下載工作最多可包含的推文數。
+    Description: 每個下載工作最多可包含的推文數（Web 的網址輸入框也以此為上限）。
   ArchiveRetentionDays:
     Type: Number
     Default: 1
