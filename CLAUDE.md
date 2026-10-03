@@ -80,7 +80,7 @@ CI（`.github/workflows/ci.yml`）會執行上面所有檢查，另外加上 act
 
 ### 容易改壞的約定
 
-- **檔案路徑**：`{screen_name}/{tweet_id}/{image|video|gif}_{n}.{ext}`，由 `naming.media_key` 產生，`n` 是媒體在推文中的順序（從 1 起算）。CLI 的輸出目錄、媒體清單的 `file` 與 zip 內的路徑都共用這個規則。
+- **檔名**：`{screen_name}_{tweet_id}_{image|video|gif}_{n}.{ext}`，由 `naming.media_key` 產生，所有檔案平鋪在同一層、不分資料夾（讓使用者可以一次全選）；`n` 是媒體在推文中的順序（從 1 起算）。CLI 的輸出目錄、媒體清單的 `file` 與 zip 內的檔名都共用這個規則。screen name 可能含底線，推文 ID 只含數字，因此不會重複，也能從最後的數字段拆回推文 ID。
 - **Web 下載流程**：
   - Worker 只把媒體資訊存成 `manifests/{job_id}.json`，key 為 `{作者}_{推文 ID}`，此時不下載媒體。
   - 使用者按下「全部下載」或「下載選取的」之後，Worker 才依清單從 X 的 CDN 下載，打包成 `archives/{job_id}/{selection_id}.zip`。

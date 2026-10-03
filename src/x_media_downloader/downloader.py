@@ -41,7 +41,7 @@ class DownloadTask:
     """媒體所屬的推文 ID。"""
 
     author: str
-    """推文作者的 screen name（已轉成可作為資料夾名稱的形式）。"""
+    """推文作者的 screen name（已轉成可放進檔名的形式）。"""
 
     media_type: MediaType
     """媒體種類。"""
@@ -50,7 +50,7 @@ class DownloadTask:
     """最高畫質的下載網址。"""
 
     key: str
-    """儲存鍵，格式為 ``{screen_name}/{tweet_id}/{類型}_{n}.{ext}``。"""
+    """儲存鍵，格式為 ``{screen_name}_{tweet_id}_{類型}_{n}.{ext}``。"""
 
     thumbnail_url: str | None = None
     """供網頁預覽的縮圖網址。"""

@@ -26,7 +26,7 @@ TASKS = [
         author="alice",
         media_type=MediaType.PHOTO,
         url=PHOTO_URL,
-        key="alice/100/image_1.jpg",
+        key="alice_100_image_1.jpg",
         thumbnail_url="https://pbs.twimg.com/media/A?format=jpg&name=small",
     ),
     DownloadTask(
@@ -34,7 +34,7 @@ TASKS = [
         author="alice",
         media_type=MediaType.VIDEO,
         url=VIDEO_URL,
-        key="alice/100/video_2.mp4",
+        key="alice_100_video_2.mp4",
         thumbnail_url="https://pbs.twimg.com/thumb/V.jpg",
         duration_ms=15250,
     ),
@@ -43,7 +43,7 @@ TASKS = [
         author="bob_x",
         media_type=MediaType.ANIMATED_GIF,
         url="https://video.twimg.com/tweet_video/G.mp4",
-        key="bob_x/200/gif_1.mp4",
+        key="bob_x_200_gif_1.mp4",
     ),
 ]
 """兩則推文的下載任務。"""
@@ -55,7 +55,7 @@ def test_from_tasks_groups_media_by_author_and_tweet() -> None:
     assert manifest.to_payload() == {
         "alice_100": [
             {
-                "file": "alice/100/image_1.jpg",
+                "file": "alice_100_image_1.jpg",
                 "type": "photo",
                 "url": PHOTO_URL,
                 "thumbnail_url": (
@@ -64,7 +64,7 @@ def test_from_tasks_groups_media_by_author_and_tweet() -> None:
                 "duration_ms": None,
             },
             {
-                "file": "alice/100/video_2.mp4",
+                "file": "alice_100_video_2.mp4",
                 "type": "video",
                 "url": VIDEO_URL,
                 "thumbnail_url": "https://pbs.twimg.com/thumb/V.jpg",
@@ -73,7 +73,7 @@ def test_from_tasks_groups_media_by_author_and_tweet() -> None:
         ],
         "bob_x_200": [
             {
-                "file": "bob_x/200/gif_1.mp4",
+                "file": "bob_x_200_gif_1.mp4",
                 "type": "animated_gif",
                 "url": "https://video.twimg.com/tweet_video/G.mp4",
                 "thumbnail_url": None,
@@ -83,9 +83,9 @@ def test_from_tasks_groups_media_by_author_and_tweet() -> None:
     }
     assert len(manifest) == 3
     assert manifest.files == [
-        "alice/100/image_1.jpg",
-        "alice/100/video_2.mp4",
-        "bob_x/200/gif_1.mp4",
+        "alice_100_image_1.jpg",
+        "alice_100_video_2.mp4",
+        "bob_x_200_gif_1.mp4",
     ]
 
 
@@ -103,7 +103,7 @@ def test_tasks_rebuilds_selected_downloads_in_manifest_order() -> None:
     manifest = Manifest.from_json(Manifest.from_tasks(TASKS).to_json())
 
     tasks = manifest.tasks(
-        ["bob_x/200/gif_1.mp4", "alice/100/image_1.jpg", "nope"]
+        ["bob_x_200_gif_1.mp4", "alice_100_image_1.jpg", "nope"]
     )
 
     # 依清單順序，並還原作者（可能含底線）與推文 ID。

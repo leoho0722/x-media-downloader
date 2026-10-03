@@ -27,7 +27,7 @@ OVERALL_LABEL = "總進度"
 """總進度那一列的名稱。"""
 
 MAX_LABEL_LENGTH = 32
-"""檔案名稱欄最多顯示的字元數；超過時省略開頭，保留推文 ID 與檔名。"""
+"""檔案名稱欄最多顯示的字元數；超過時省略開頭（作者），保留推文 ID 與類型。"""
 
 
 class _RowColumn(ProgressColumn):

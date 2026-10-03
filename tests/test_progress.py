@@ -43,14 +43,14 @@ def test_overall_row_waits_for_task_count() -> None:
 
     assert _rows(bar) == {OVERALL_LABEL: (0, None)}
 
-    bar.start([_task("alice/1/image_1.jpg"), _task("alice/1/video_2.mp4")])
+    bar.start([_task("alice_1_image_1.jpg"), _task("alice_1_video_2.mp4")])
 
     assert _rows(bar) == {OVERALL_LABEL: (0, 2)}
 
 
 def test_file_rows_follow_downloads() -> None:
     bar = _bar()
-    photo, video = _task("alice/1/image_1.jpg"), _task("alice/1/video_2.mp4")
+    photo, video = _task("alice_1_image_1.jpg"), _task("alice_1_video_2.mp4")
     bar.start([photo, video])
 
     bar.update(video, 0, 1000)
@@ -59,13 +59,13 @@ def test_file_rows_follow_downloads() -> None:
 
     assert _rows(bar) == {
         OVERALL_LABEL: (0, 2),
-        "alice/1/video_2.mp4": (400, 1000),
-        "alice/1/image_1.jpg": (0, None),
+        "alice_1_video_2.mp4": (400, 1000),
+        "alice_1_image_1.jpg": (0, None),
     }
 
     # 重試時從 0 重新開始。
     bar.update(video, 0, 1000)
-    assert _rows(bar)["alice/1/video_2.mp4"] == (0, 1000)
+    assert _rows(bar)["alice_1_video_2.mp4"] == (0, 1000)
 
     bar.finish(DownloadResult(video, DownloadStatus.SAVED))
     bar.finish(DownloadResult(photo, DownloadStatus.FAILED, error="HTTP 404"))
@@ -75,7 +75,7 @@ def test_file_rows_follow_downloads() -> None:
 
 def test_skipped_files_only_advance_overall() -> None:
     bar = _bar()
-    task = _task("alice/1/image_1.jpg")
+    task = _task("alice_1_image_1.jpg")
     bar.start([task])
 
     bar.finish(DownloadResult(task, DownloadStatus.SKIPPED))
@@ -93,8 +93,8 @@ def test_overall_row_is_hidden_without_tasks() -> None:
 
 def test_long_file_names_keep_their_end() -> None:
     bar = _bar()
-    task = _task("someone_long_name/1234567890123456789/video_3.mp4")
+    task = _task("someone_long_name_1234567890123456789_video_3.mp4")
 
     bar.update(task, 0, 10)
 
-    assert "…1234567890123456789/video_3.mp4" in _rows(bar)
+    assert "…1234567890123456789_video_3.mp4" in _rows(bar)

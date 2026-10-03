@@ -119,14 +119,14 @@ def test_create_selection(repository: JobRepository, clock: FakeClock) -> None:
     job = repository.create(["100"], include_quoted=False, owner=USER)
 
     selection, created = repository.create_selection(
-        job.id, ["alice/100/video_2.mp4"], stale_after=STALE_AFTER
+        job.id, ["alice_100_video_2.mp4"], stale_after=STALE_AFTER
     )
 
     assert created
     assert selection == Selection(
-        id=selection_id(["alice/100/video_2.mp4"]),
+        id=selection_id(["alice_100_video_2.mp4"]),
         status=JobStatus.PENDING,
-        keys=("alice/100/video_2.mp4",),
+        keys=("alice_100_video_2.mp4",),
         created_at=NOW,
         updated_at=NOW,
     )
@@ -235,7 +235,7 @@ def test_selection_lifecycle(
         selection.id,
         archive_key="archives/x/y.zip",
         saved=1,
-        failures=[FileFailure("alice/100/video_2.mp4", "HTTP 403")],
+        failures=[FileFailure("alice_100_video_2.mp4", "HTTP 403")],
     )
 
     stored = repository.get(job.id)
@@ -245,7 +245,7 @@ def test_selection_lifecycle(
     assert done.status is JobStatus.SUCCEEDED
     assert done.archive_key == "archives/x/y.zip"
     assert done.saved == 1
-    assert done.failures == (FileFailure("alice/100/video_2.mp4", "HTTP 403"),)
+    assert done.failures == (FileFailure("alice_100_video_2.mp4", "HTTP 403"),)
     assert done.error is None
     assert done.updated_at == NOW + timedelta(seconds=5)
 

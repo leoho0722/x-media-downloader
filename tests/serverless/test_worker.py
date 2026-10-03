@@ -94,7 +94,7 @@ LOOKUP_RESPONSE = {
 EXPECTED_MANIFEST = {
     "alice_100": [
         {
-            "file": "alice/100/image_1.jpg",
+            "file": "alice_100_image_1.jpg",
             "type": "photo",
             "url": PHOTO_URL,
             "thumbnail_url": (
@@ -103,7 +103,7 @@ EXPECTED_MANIFEST = {
             "duration_ms": None,
         },
         {
-            "file": "alice/100/video_2.mp4",
+            "file": "alice_100_video_2.mp4",
             "type": "video",
             "url": VIDEO_URL,
             "thumbnail_url": "https://pbs.twimg.com/thumb/V.jpg",
@@ -416,7 +416,7 @@ async def test_process_selection_downloads_selected_files_from_manifest(
 
     selection_id = await _select(
         job_id,
-        ["alice/100/video_2.mp4"],
+        ["alice_100_video_2.mp4"],
         settings=settings,
         repository=repository,
         archives=archives,
@@ -432,7 +432,7 @@ async def test_process_selection_downloads_selected_files_from_manifest(
     assert done.failures == ()
     assert done.archive_key == f"archives/{job_id}/{selection_id}.zip"
     assert _zip_entries(s3_client, done.archive_key) == {
-        "alice/100/video_2.mp4": b"video"
+        "alice_100_video_2.mp4": b"video"
     }
     # 最後寫入的進度是下載完、開始打包。
     assert done.progress == SelectionProgress(
@@ -472,7 +472,7 @@ async def test_process_selection_skips_files_that_fail_to_download(
 
     selection_id = await _select(
         job_id,
-        ["alice/100/image_1.jpg", "alice/100/video_2.mp4"],
+        ["alice_100_image_1.jpg", "alice_100_video_2.mp4"],
         settings=settings,
         repository=repository,
         archives=archives,
@@ -485,10 +485,10 @@ async def test_process_selection_skips_files_that_fail_to_download(
     assert done is not None
     assert done.status is JobStatus.SUCCEEDED
     assert done.saved == 1
-    assert done.failures == (FileFailure("alice/100/video_2.mp4", "HTTP 403"),)
+    assert done.failures == (FileFailure("alice_100_video_2.mp4", "HTTP 403"),)
     assert done.archive_key is not None
     assert _zip_entries(s3_client, done.archive_key) == {
-        "alice/100/image_1.jpg": b"photo"
+        "alice_100_image_1.jpg": b"photo"
     }
 
 
@@ -506,7 +506,7 @@ async def test_process_selection_fails_when_every_download_fails(
 
     selection_id = await _select(
         job_id,
-        ["alice/100/image_1.jpg", "alice/100/video_2.mp4"],
+        ["alice_100_image_1.jpg", "alice_100_video_2.mp4"],
         settings=settings,
         repository=repository,
         archives=archives,
@@ -520,8 +520,8 @@ async def test_process_selection_fails_when_every_download_fails(
     assert failed.status is JobStatus.FAILED
     assert failed.error == NO_FILES_ERROR
     assert [f.file for f in failed.failures] == [
-        "alice/100/image_1.jpg",
-        "alice/100/video_2.mp4",
+        "alice_100_image_1.jpg",
+        "alice_100_video_2.mp4",
     ]
     assert failed.archive_key is None
     assert _keys(s3_client) == [f"manifests/{job_id}.json"]
@@ -543,7 +543,7 @@ async def test_process_selection_fails_without_manifest(
 
     selection_id = await _select(
         job_id,
-        ["alice/100/image_1.jpg"],
+        ["alice_100_image_1.jpg"],
         settings=settings,
         repository=repository,
         archives=archives,
@@ -577,7 +577,7 @@ async def test_process_selection_records_unexpected_error(
 
     monkeypatch.setattr(archives, "upload_archive", broken_upload)
     selection, _ = repository.create_selection(
-        job_id, ["alice/100/image_1.jpg"], stale_after=STALE_AFTER
+        job_id, ["alice_100_image_1.jpg"], stale_after=STALE_AFTER
     )
 
     with pytest.raises(ClientError):
@@ -631,7 +631,7 @@ async def test_handler_routes_selection_events(
     job_id = await _succeeded_job(settings, repository, archives, respx_mock)
     respx_mock.get(PHOTO_URL).respond(content=b"photo")
     selection, _ = repository.create_selection(
-        job_id, ["alice/100/image_1.jpg"], stale_after=STALE_AFTER
+        job_id, ["alice_100_image_1.jpg"], stale_after=STALE_AFTER
     )
     monkeypatch.setattr(
         worker,

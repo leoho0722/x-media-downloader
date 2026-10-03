@@ -8,7 +8,7 @@
 用法::
 
     logger = get_logger("downloader")
-    logger.info("已儲存檔案", key="alice/100/image_1.jpg")
+    logger.info("已儲存檔案", key="alice_100_image_1.jpg")
 
     with log_context(job_id="3f0c…"):
         logger.info("開始處理下載工作")  # 自動帶上 job_id
@@ -202,7 +202,7 @@ class TextFormatter(logging.Formatter):
     """terminal 用的單行文字格式。
 
     例如：
-    ``2026-09-27 12:00:00 資訊 downloader｜已儲存檔案（key=a/1/image_1.jpg）``
+    ``2026-09-27 12:00:00 資訊 downloader｜已儲存檔案（key=a_1_image_1.jpg）``
     """
 
     def __init__(self, *, color: bool = False) -> None:

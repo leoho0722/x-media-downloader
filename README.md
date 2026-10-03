@@ -90,8 +90,8 @@ uv run xmd download -i urls.json --include-quoted
 
 ```text
 正在下載 1 則推文到 downloads
-已儲存 someone/1234567890123456789/image_1.jpg
-已儲存 someone/1234567890123456789/video_2.mp4
+已儲存 someone_1234567890123456789_image_1.jpg
+已儲存 someone_1234567890123456789_video_2.mp4
 
 完成：已儲存 2、已略過 0、失敗 0。
 ```
@@ -99,31 +99,33 @@ uv run xmd download -i urls.json --include-quoted
 在 terminal 中執行時，下載期間會以 Rich 顯示進度條：上方為總進度（已完成的檔案數與百分比；取得推文期間以動畫表示），下方列出正在下載的檔案（最多等於並行數），各自顯示百分比、大小、速度與剩餘時間。完成的檔案與 log 照常印在進度條上方，下載結束後進度條會清除：
 
 ```text
-已儲存 someone/1234567890123456789/image_1.jpg
+已儲存 someone_1234567890123456789_image_1.jpg
 總進度                           ━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━━━━━━━━━━━━━━━━  50% 1/2
-…1234567890123456789/video_2.mp4 ━━━━━━━━━━━━━━━━━━━╸━━━━━━━━━━━━━━━━━━━━━━━━━  45% 12.2/27.0 MB 3.2 MB/s 0:00:05
+…1234567890123456789_video_2.mp4 ━━━━━━━━━━━━━━━━━━━╸━━━━━━━━━━━━━━━━━━━━━━━━━  45% 12.2/27.0 MB 3.2 MB/s 0:00:05
 ```
 
 - stdout 或 stderr 被導向檔案或 pipe 時自動不顯示進度條，輸出與先前相同；在 terminal 中也可以用 `--no-progress` 關閉。
 - 檔案大小取自 CDN 回應的 `Content-Length`；沒有時只顯示已下載的大小。重試時該檔案的進度從 0 重新開始。
-- 檔案路徑太長時省略開頭，保留推文 ID 與檔名。
+- 檔名太長時省略開頭（作者），保留推文 ID、類型與順序。
 
-檔案存放規則為 `{XMD_OUTPUT_DIR}/{screen_name}/{tweet_id}/{類型}_{n}.{ext}`：每則推文一個資料夾；類型為 `image`（照片）、`video`（影片）或 `gif`（GIF，存成 mp4）；`n` 為媒體在推文中的順序（從 1 起算），因此同一則推文的檔名不會重複，排序也與推文一致。例如：
+檔案存放規則為 `{XMD_OUTPUT_DIR}/{screen_name}_{tweet_id}_{類型}_{n}.{ext}`：所有檔案平鋪在輸出目錄中，不分資料夾，可以一次全選；類型為 `image`（照片）、`video`（影片）或 `gif`（GIF，存成 mp4）；`n` 為媒體在推文中的順序（從 1 起算）。推文 ID 只含數字，因此 screen name 含底線時檔名也不會重複，依檔名排序時同一則推文的檔案會排在一起。例如：
 
 ```text
-downloads/alice/1234567890/image_1.jpg
-downloads/alice/1234567890/image_2.jpg
-downloads/alice/1234567890/video_3.mp4
-downloads/bob/9876543210/gif_1.mp4
+downloads/alice_1234567890_image_1.jpg
+downloads/alice_1234567890_image_2.jpg
+downloads/alice_1234567890_video_3.mp4
+downloads/Panda526_YE_9876543210_gif_1.mp4
 ```
 
-網頁版的 zip 也使用相同的路徑（不含 `downloads/`）。
+網頁版的 zip 也使用相同的檔名，所有檔案都在 zip 的最上層。
+
+0.3.1 以前的版本依作者與推文分資料夾存放（`{screen_name}/{tweet_id}/{類型}_{n}.{ext}`）；這些檔案不會被視為已下載，同一則推文再下載一次時會以新的檔名重新下載。
 
 | 選項 | 說明 |
 | --- | --- |
 | `-i, --input` | 從 JSON 檔讀取推文網址，格式為 `{"urls": [...]}`（見 `urls.example.json`） |
 | `-o, --output` | 輸出目錄（預設 `XMD_OUTPUT_DIR` 或 `downloads`） |
-| `--include-quoted` | 一併下載被引用推文的媒體，存放在原作者與原推文的資料夾 |
+| `--include-quoted` | 一併下載被引用推文的媒體，以原作者與原推文命名 |
 | `--overwrite` | 覆寫已存在的檔案（預設略過） |
 | `-c, --concurrency` | 同時下載數量（預設 `XMD_CONCURRENCY` 或 4） |
 | `-e, --env` | 使用哪一組 X API 憑證：`dev` 或 `prod`（預設 `XMD_ENV` 或 `dev`） |
@@ -195,7 +197,7 @@ flowchart LR
 2. Web 介面送出 `POST /api/jobs`，API Lambda 先扣除使用者今天的配額，再建立工作（DynamoDB）並**非同步**呼叫 Worker Lambda，立即回應工作 ID。
 3. Worker Lambda 從 SSM 讀取 Bearer Token，透過 X API 取得推文，重用第一版的畫質選擇（`service.run_plan`）找出每個媒體最高畫質的網址，存成**媒體清單** JSON（`manifests/<工作 ID>.json`）後更新工作狀態。這時**還沒有下載任何媒體**。
 4. Web 介面輪詢 `GET /api/jobs/{job_id}`（間隔 2 秒起逐步拉長到 10 秒）；完成後 API 讀取媒體清單一併回傳，Web 介面顯示 **Gallery**：縮圖網格（照片、影片、GIF），可以勾選要下載的檔案，或「全部下載（zip）」。每位使用者只能查詢自己的工作。
-5. 使用者按下「全部下載」或「下載選取的 N 個」時，Web 介面才送出 `POST /api/jobs/{job_id}/selections`（全部下載時為所有檔案）。Worker 從媒體清單取得這些檔案的網址，重用第一版的下載器（`service.run_tasks`）從 X 的 CDN 下載，打包成 zip（`archives/`）；下載失敗的檔案會略過並列出，全部失敗時才算失敗。Worker 最多每 2 秒把進度寫進打包紀錄，Web 介面輪詢時顯示進度條與已下載的檔案數，輪詢到完成後自動開始下載。同一組檔案只會打包一次，之後再按直接沿用。
+5. 使用者按下「全部下載」或「下載選取的 N 個」時，Web 介面才送出 `POST /api/jobs/{job_id}/selections`（全部下載時為所有檔案）。Worker 從媒體清單取得這些檔案的網址，重用第一版的下載器（`service.run_tasks`）從 X 的 CDN 下載，打包成 zip（`archives/`，所有檔案都在 zip 的最上層，檔名與 CLI 相同）；下載失敗的檔案會略過並列出，全部失敗時才算失敗。Worker 最多每 2 秒把進度寫進打包紀錄，Web 介面輪詢時顯示進度條與已下載的檔案數，輪詢到完成後自動開始下載。同一組檔案只會打包一次，之後再按直接沿用。
 
 邀請使用者（管理員）：
 
@@ -386,14 +388,14 @@ API 只接受經由 CloudFront（Web 網址的 `/api`）轉送的請求：CloudF
   "expires_at": "2026-09-28T12:00:00+00:00",
   "media": {
     "alice_1234567890123456789": [
-      {"file": "alice/1234567890123456789/image_1.jpg", "type": "photo", "url": "https://pbs.twimg.com/media/…?format=jpg&name=orig", "thumbnail_url": "https://pbs.twimg.com/media/…?format=jpg&name=small", "duration_ms": null},
-      {"file": "alice/1234567890123456789/video_2.mp4", "type": "video", "url": "https://video.twimg.com/…/1280x720/….mp4", "thumbnail_url": "https://pbs.twimg.com/…/img/….jpg", "duration_ms": 15250}
+      {"file": "alice_1234567890123456789_image_1.jpg", "type": "photo", "url": "https://pbs.twimg.com/media/…?format=jpg&name=orig", "thumbnail_url": "https://pbs.twimg.com/media/…?format=jpg&name=small", "duration_ms": null},
+      {"file": "alice_1234567890123456789_video_2.mp4", "type": "video", "url": "https://video.twimg.com/…/1280x720/….mp4", "thumbnail_url": "https://pbs.twimg.com/…/img/….jpg", "duration_ms": 15250}
     ]
   }
 }
 ```
 
-`POST /api/jobs/{job_id}/selections`：依媒體清單下載要的檔案並打包成 zip，body 為 `{"keys": ["alice/1234567890123456789/video_2.mp4"]}`，回應 `202`。「全部下載」時 `keys` 為所有檔案。`keys` 必須是媒體清單中的 `file`；同一組檔案（不論順序）會沿用同一次打包，每個工作最多打包 20 組不同的檔案（超過回應 `429`），工作還沒完成時回應 `409`。
+`POST /api/jobs/{job_id}/selections`：依媒體清單下載要的檔案並打包成 zip，body 為 `{"keys": ["alice_1234567890123456789_video_2.mp4"]}`，回應 `202`。「全部下載」時 `keys` 為所有檔案。`keys` 必須是媒體清單中的 `file`；同一組檔案（不論順序）會沿用同一次打包，每個工作最多打包 20 組不同的檔案（超過回應 `429`），工作還沒完成時回應 `409`。
 
 `GET /api/jobs/{job_id}/selections/{selection_id}`：查詢打包狀態（`pending`、`running`、`succeeded`、`failed`）；`progress` 為 Worker 回報的進度（開始下載前為 `null`），`saved` 為放進 zip 的檔案數，`failures` 列出下載失敗的檔案（`{"file": …, "reason": …}`），完成時附上 `download_url` 與 `download_expires_at`。下載檔名為 `x-media-<建立時間>.zip`，只選取部分檔案時為 `x-media-<建立時間>-selected-<檔案數>.zip`。
 
@@ -421,7 +423,7 @@ API 只接受經由 CloudFront（Web 網址的 `/api`）轉送的請求：CloudF
 from x_media_downloader.logger import get_logger, log_context
 
 logger = get_logger("downloader")
-logger.info("已儲存檔案", key="alice/100/image_1.jpg")
+logger.info("已儲存檔案", key="alice_100_image_1.jpg")
 
 with log_context(job_id=job.id):  # 區塊內的每一筆 log 都會帶上 job_id
     logger.warning("下載失敗，稍後重試", attempt=1)
@@ -431,7 +433,7 @@ with log_context(job_id=job.id):  # 區塊內的每一筆 log 都會帶上 job_i
 
 ```text
 2026-09-27 12:00:01 資訊 x_api｜X API 回傳推文（requested=1，returned=1，missing=0）
-2026-09-27 12:00:02 警告 downloader｜下載失敗，稍後重試（key=alice/100/video_2.mp4，error=HTTP 503，attempt=1，wait_seconds=1.0）
+2026-09-27 12:00:02 警告 downloader｜下載失敗，稍後重試（key=alice_100_video_2.mp4，error=HTTP 503，attempt=1，wait_seconds=1.0）
 ```
 
 CLI 與 Lambda 預設都顯示 `INFO` 以上的 log；CLI 加上 `-v` 會再顯示除錯訊息，也可以用 `XMD_LOG_LEVEL` 調整。
@@ -459,7 +461,7 @@ fields @timestamp, level_label, logger, message
 | `providers/base.py` | `TweetProvider` 介面：取得推文並轉換成領域模型 |
 | `providers/x_api_provider.py` | X API v2 實作：一次最多查 100 則、錯誤轉換（401／429／網路錯誤） |
 | `quality.py` | 照片 `name=orig` 改寫、影片最高位元率挑選 |
-| `naming.py` | 產生 `{screen_name}/{tweet_id}/{類型}_{n}.{ext}` 儲存鍵 |
+| `naming.py` | 產生 `{screen_name}_{tweet_id}_{類型}_{n}.{ext}` 儲存鍵（檔名，不分資料夾） |
 | `downloader.py` | 並行下載、暫時性錯誤重試、略過已存在的檔案；以 `DownloadProgress` 回報每個檔案的下載進度 |
 | `progress.py` | CLI 的 Rich 進度條：總進度與正在下載的檔案 |
 | `storage.py` | `Storage` 介面與本機實作（先寫 `.part` 再改名，避免殘留不完整檔案） |

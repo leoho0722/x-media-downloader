@@ -7,7 +7,7 @@ Gallery 從清單顯示縮圖，使用者按下下載時，Worker 再依清單�
 格式為 key-value：key 是 ``{作者}_{推文 ID}``（例如 ``alice_100``），value
 是該推文的媒體陣列（依推文中的順序），每個媒體包含：
 
-- ``file``：zip 內的路徑，例如 ``alice/100/image_1.jpg``；也是勾選時使用的識別
+- ``file``：zip 內的檔名，例如 ``alice_100_image_1.jpg``；也是勾選時使用的識別
 - ``type``：``photo``、``video`` 或 ``animated_gif``
 - ``url``：最高畫質的下載網址（照片為 ``name=orig``，影片為最高位元率）
 - ``thumbnail_url``：Gallery 使用的縮圖網址
@@ -45,7 +45,7 @@ class ManifestItem:
     """媒體清單中的一個媒體。"""
 
     file: str
-    """zip 內的路徑，例如 ``alice/100/image_1.jpg``；也是勾選時使用的識別。"""
+    """zip 內的檔名，例如 ``alice_100_image_1.jpg``；也是勾選時使用的識別。"""
 
     type: MediaType
     """媒體種類。"""
@@ -153,7 +153,7 @@ class Manifest:
 
     @property
     def files(self) -> list[str]:
-        """所有媒體的 zip 內路徑，依清單順序排列。"""
+        """所有媒體的 zip 內檔名，依清單順序排列。"""
         return [item.file for items in self.tweets.values() for item in items]
 
     def __len__(self) -> int:
