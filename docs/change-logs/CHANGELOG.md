@@ -4,6 +4,20 @@
 
 格式參考 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，版本號遵循 [Semantic Versioning](https://semver.org/)，對應的 Git tag 為 `release-v<版本>`。
 
+## [0.3.2] - 2026-10-03
+
+### 變更
+
+- 檔名改為平鋪的 `{screen_name}_{tweet_id}_{image|video|gif}_{n}.{ext}`（例如 `Panda526_YE_2105612905215676809_image_1.jpg`），不再依作者與推文分資料夾（原本為 `{screen_name}/{tweet_id}/{image|video|gif}_{n}.{ext}`），解壓縮後可以一次全選
+  - Web：zip 內的所有檔案都在最上層
+  - CLI：所有檔案直接存在輸出目錄（`-o`／`XMD_OUTPUT_DIR`）中
+  - `naming.media_key` 產生新的格式；媒體清單的 `file`、`POST /api/jobs/{job_id}/selections` 的 `keys` 與打包結果的 `failures[].file` 都改為新的檔名，API 的格式不變
+  - screen name 可能含底線，但推文 ID 只含數字，因此檔名不會重複（媒體清單的 key `{作者}_{推文 ID}` 原本就以同樣的方式拆開），依檔名排序時同一則推文的檔案也會排在一起
+  - Web：部署前建立、還沒過期的工作，媒體清單是舊的格式，打包的 zip 仍然分資料夾；重新建立工作即可
+  - CLI：0.3.1 以前下載到 `{screen_name}/{tweet_id}/` 資料夾的檔案不會被視為已存在，同一則推文再下載一次時會以新的檔名重新下載（舊的檔案不會刪除）
+- Web：「一併下載被引用推文的媒體」的說明改為「被引用推文的媒體會以原作者與原推文命名。」
+- 沒有新的 AWS 資源或權限，CD 不需要重新執行 bootstrap
+
 ## [0.3.1] - 2026-09-30
 
 ### 修正
@@ -115,6 +129,7 @@
 - uv、ruff、pytest（respx、moto）與 Dev Container
 - CI：ruff、pytest、cfn-lint、actionlint、shellcheck 與 Web 的 JavaScript 語法檢查
 
+[0.3.2]: https://github.com/leoho0722/x-media-downloader/releases/tag/release-v0.3.2
 [0.3.1]: https://github.com/leoho0722/x-media-downloader/releases/tag/release-v0.3.1
 [0.3.0]: https://github.com/leoho0722/x-media-downloader/releases/tag/release-v0.3.0
 [0.2.0]: https://github.com/leoho0722/x-media-downloader/releases/tag/release-v0.2.0

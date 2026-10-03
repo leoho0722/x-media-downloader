@@ -42,7 +42,7 @@ class FileFailure:
     """打包時下載失敗的一個檔案。"""
 
     file: str
-    """zip 內的路徑，例如 ``alice/100/image_1.jpg``。"""
+    """zip 內的檔名，例如 ``alice_100_image_1.jpg``。"""
 
     reason: str
     """失敗原因。"""
@@ -112,7 +112,7 @@ class Selection:
     """打包狀態。"""
 
     keys: tuple[str, ...]
-    """選取的檔案（zip 內的路徑，依媒體清單的順序）。"""
+    """選取的檔案（zip 內的檔名，依媒體清單的順序）。"""
 
     created_at: datetime
     """建立時間（UTC）。"""

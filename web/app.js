@@ -68,7 +68,7 @@ const ui = {
   /** 「一併下載被引用推文的媒體」勾選框。 */
   includeQuoted: LK.Checkbox({
     label: "一併下載被引用推文的媒體",
-    description: "被引用推文的媒體會存放在原作者與原推文的資料夾。",
+    description: "被引用推文的媒體會以原作者與原推文命名。",
     checked: false,
   }),
   /** 送出表單的按鈕。 */
@@ -348,7 +348,7 @@ function galleryItem(item) {
 
 /**
  * 切換一個檔案的選取狀態。
- * @param {string} key 檔案在 zip 內的路徑（媒體清單的 `file`）。
+ * @param {string} key 檔案在 zip 內的檔名（媒體清單的 `file`）。
  */
 function toggleGalleryItem(key) {
   const { selected } = ui.gallery;

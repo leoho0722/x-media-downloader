@@ -308,7 +308,7 @@ def test_get_succeeded_job_includes_manifest_but_no_zip(
     assert body["media"] == MANIFEST.to_payload()
     assert list(body["media"]) == ["alice_100", "bob_200"]
     assert body["media"]["alice_100"][1] == {
-        "file": "alice/100/video_2.mp4",
+        "file": "alice_100_video_2.mp4",
         "type": "video",
         "url": "https://video.twimg.com/v/1280x720/hi.mp4",
         "thumbnail_url": "https://pbs.twimg.com/thumb/V.jpg",
@@ -926,7 +926,7 @@ MANIFEST = Manifest.from_tasks(
             author="alice",
             media_type=MediaType.PHOTO,
             url="https://pbs.twimg.com/media/A?format=jpg&name=orig",
-            key="alice/100/image_1.jpg",
+            key="alice_100_image_1.jpg",
             thumbnail_url=(
                 "https://pbs.twimg.com/media/A?format=jpg&name=small"
             ),
@@ -936,7 +936,7 @@ MANIFEST = Manifest.from_tasks(
             author="alice",
             media_type=MediaType.VIDEO,
             url="https://video.twimg.com/v/1280x720/hi.mp4",
-            key="alice/100/video_2.mp4",
+            key="alice_100_video_2.mp4",
             thumbnail_url="https://pbs.twimg.com/thumb/V.jpg",
             duration_ms=15250,
         ),
@@ -945,7 +945,7 @@ MANIFEST = Manifest.from_tasks(
             author="bob",
             media_type=MediaType.PHOTO,
             url="https://pbs.twimg.com/media/B?format=png&name=orig",
-            key="bob/200/image_1.png",
+            key="bob_200_image_1.png",
         ),
     ]
 )
@@ -1002,7 +1002,7 @@ def test_create_selection_launches_worker(
 
     response = handle_request(
         _select(
-            job_id, {"keys": ["bob/200/image_1.png", "alice/100/image_1.jpg"]}
+            job_id, {"keys": ["bob_200_image_1.png", "alice_100_image_1.jpg"]}
         ),
         dependencies,
     )
@@ -1018,7 +1018,7 @@ def test_create_selection_launches_worker(
     selection = job.selection(body["selection_id"])
     assert selection is not None
     # 依工作中的順序打包。
-    assert selection.keys == ("alice/100/image_1.jpg", "bob/200/image_1.png")
+    assert selection.keys == ("alice_100_image_1.jpg", "bob_200_image_1.png")
 
 
 def test_create_selection_reuses_same_selection(
@@ -1027,7 +1027,7 @@ def test_create_selection_reuses_same_selection(
     job_id = _succeeded_job(dependencies)
     first = _body(
         handle_request(
-            _select(job_id, {"keys": ["alice/100/image_1.jpg"]}), dependencies
+            _select(job_id, {"keys": ["alice_100_image_1.jpg"]}), dependencies
         )
     )
 
@@ -1035,7 +1035,7 @@ def test_create_selection_reuses_same_selection(
         handle_request(
             _select(
                 job_id,
-                {"keys": ["alice/100/image_1.jpg", "alice/100/image_1.jpg"]},
+                {"keys": ["alice_100_image_1.jpg", "alice_100_image_1.jpg"]},
             ),
             dependencies,
         )
@@ -1050,10 +1050,10 @@ def test_create_selection_reuses_same_selection(
     [
         ({}, "請選取至少一個檔案（keys）"),
         ({"keys": []}, "請選取至少一個檔案（keys）"),
-        ({"keys": "alice/100/image_1.jpg"}, "請選取至少一個檔案（keys）"),
+        ({"keys": "alice_100_image_1.jpg"}, "請選取至少一個檔案（keys）"),
         ({"keys": [1]}, "請選取至少一個檔案（keys）"),
         (
-            {"keys": ["alice/100/image_1.jpg", "../../etc/passwd"]},
+            {"keys": ["alice_100_image_1.jpg", "../../etc/passwd"]},
             "找不到這些檔案：../../etc/passwd",
         ),
     ],
@@ -1081,7 +1081,7 @@ def test_create_selection_requires_finished_job(
     )
 
     response = handle_request(
-        _select(job.id, {"keys": ["alice/100/image_1.jpg"]}), dependencies
+        _select(job.id, {"keys": ["alice_100_image_1.jpg"]}), dependencies
     )
 
     assert response["statusCode"] == 409
@@ -1094,7 +1094,7 @@ def test_create_selection_on_other_users_job(
     job_id = _succeeded_job(dependencies)
 
     response = handle_request(
-        _select(job_id, {"keys": ["alice/100/image_1.jpg"]}, user=OTHER_USER),
+        _select(job_id, {"keys": ["alice_100_image_1.jpg"]}, user=OTHER_USER),
         dependencies,
     )
 
@@ -1108,11 +1108,11 @@ def test_create_selection_limit(
     monkeypatch.setattr(api, "MAX_SELECTIONS_PER_JOB", 1)
     job_id = _succeeded_job(dependencies)
     handle_request(
-        _select(job_id, {"keys": ["alice/100/image_1.jpg"]}), dependencies
+        _select(job_id, {"keys": ["alice_100_image_1.jpg"]}), dependencies
     )
 
     response = handle_request(
-        _select(job_id, {"keys": ["bob/200/image_1.png"]}), dependencies
+        _select(job_id, {"keys": ["bob_200_image_1.png"]}), dependencies
     )
 
     assert response["statusCode"] == 429
@@ -1128,7 +1128,7 @@ def test_create_selection_launch_failure(
     job_id = _succeeded_job(dependencies)
 
     response = handle_request(
-        _select(job_id, {"keys": ["alice/100/image_1.jpg"]}), failing
+        _select(job_id, {"keys": ["alice_100_image_1.jpg"]}), failing
     )
 
     assert response["statusCode"] == 500
@@ -1143,7 +1143,7 @@ def test_get_selection(
     job_id = _succeeded_job(dependencies)
     created = _body(
         handle_request(
-            _select(job_id, {"keys": ["alice/100/video_2.mp4"]}), dependencies
+            _select(job_id, {"keys": ["alice_100_video_2.mp4"]}), dependencies
         )
     )
     selection_id = created["selection_id"]
@@ -1209,7 +1209,7 @@ def test_download_all_files_uses_job_filename(
         selection_id,
         archive_key=f"archives/{job_id}/{selection_id}.zip",
         saved=2,
-        failures=[FileFailure("alice/100/video_2.mp4", "HTTP 403")],
+        failures=[FileFailure("alice_100_video_2.mp4", "HTTP 403")],
     )
     done = _body(
         handle_request(_get_selection(job_id, selection_id), dependencies)
@@ -1220,7 +1220,7 @@ def test_download_all_files_uses_job_filename(
     assert done["files"] == 3
     assert done["saved"] == 2
     assert done["failures"] == [
-        {"file": "alice/100/video_2.mp4", "reason": "HTTP 403"}
+        {"file": "alice_100_video_2.mp4", "reason": "HTTP 403"}
     ]
 
 
@@ -1230,14 +1230,14 @@ def test_get_failed_selection_reports_error_and_failures(
     job_id = _succeeded_job(dependencies)
     created = _body(
         handle_request(
-            _select(job_id, {"keys": ["bob/200/image_1.png"]}), dependencies
+            _select(job_id, {"keys": ["bob_200_image_1.png"]}), dependencies
         )
     )
     selection_id = created["selection_id"]
     dependencies.repository.finish_selection(
         job_id,
         selection_id,
-        failures=[FileFailure("bob/200/image_1.png", "HTTP 404")],
+        failures=[FileFailure("bob_200_image_1.png", "HTTP 404")],
         error="選擇的檔案都無法下載",
     )
 
@@ -1248,7 +1248,7 @@ def test_get_failed_selection_reports_error_and_failures(
     assert done["status"] == "failed"
     assert done["error"] == "選擇的檔案都無法下載"
     assert done["failures"] == [
-        {"file": "bob/200/image_1.png", "reason": "HTTP 404"}
+        {"file": "bob_200_image_1.png", "reason": "HTTP 404"}
     ]
     assert "download_url" not in done
 
@@ -1262,7 +1262,7 @@ def test_create_selection_without_manifest_returns_410(
     )
 
     response = handle_request(
-        _select(job_id, {"keys": ["alice/100/image_1.jpg"]}), dependencies
+        _select(job_id, {"keys": ["alice_100_image_1.jpg"]}), dependencies
     )
 
     assert response["statusCode"] == 410
@@ -1275,7 +1275,7 @@ def test_get_stale_selection_is_reported_as_timed_out(
     job_id = _succeeded_job(dependencies)
     created = _body(
         handle_request(
-            _select(job_id, {"keys": ["alice/100/image_1.jpg"]}), dependencies
+            _select(job_id, {"keys": ["alice_100_image_1.jpg"]}), dependencies
         )
     )
     clock.advance(961)

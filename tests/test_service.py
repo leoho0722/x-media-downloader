@@ -104,12 +104,12 @@ def test_plan_downloads_creates_one_task_per_media() -> None:
 
     assert [(t.key, t.url, t.media_type) for t in plan.tasks] == [
         (
-            "alice/100/image_1.jpg",
+            "alice_100_image_1.jpg",
             "https://pbs.twimg.com/media/PHOTO?format=jpg&name=orig",
             MediaType.PHOTO,
         ),
         (
-            "alice/100/video_2.mp4",
+            "alice_100_video_2.mp4",
             "https://video.twimg.com/v/1280x720/hi.mp4",
             MediaType.VIDEO,
         ),
@@ -129,7 +129,7 @@ def test_plan_downloads_skips_quoted_media_by_default() -> None:
 
     plan = plan_downloads([tweet])
 
-    assert [t.key for t in plan.tasks] == ["alice/100/image_1.jpg"]
+    assert [t.key for t in plan.tasks] == ["alice_100_image_1.jpg"]
 
 
 def test_plan_downloads_includes_quoted_media_when_asked() -> None:
@@ -138,8 +138,8 @@ def test_plan_downloads_includes_quoted_media_when_asked() -> None:
     plan = plan_downloads([tweet], include_quoted=True)
 
     assert [t.key for t in plan.tasks] == [
-        "alice/100/image_1.jpg",
-        "bob/200/image_1.png",
+        "alice_100_image_1.jpg",
+        "bob_200_image_1.png",
     ]
     assert plan.tasks[1].tweet_id == "200"
 
@@ -152,7 +152,7 @@ def test_plan_downloads_uses_quoted_media_of_text_only_tweet() -> None:
 
     assert without.tweets_without_media == ["100"]
     assert with_quoted.tweets_without_media == []
-    assert [t.key for t in with_quoted.tasks] == ["bob/200/image_1.png"]
+    assert [t.key for t in with_quoted.tasks] == ["bob_200_image_1.png"]
 
 
 def test_plan_downloads_deduplicates_quoted_and_direct_tweet() -> None:
@@ -160,7 +160,7 @@ def test_plan_downloads_deduplicates_quoted_and_direct_tweet() -> None:
 
     plan = plan_downloads([quoting, QUOTED], include_quoted=True)
 
-    assert [t.key for t in plan.tasks] == ["bob/200/image_1.png"]
+    assert [t.key for t in plan.tasks] == ["bob_200_image_1.png"]
 
 
 def test_plan_downloads_reports_media_without_downloadable_url() -> None:
@@ -169,7 +169,7 @@ def test_plan_downloads_reports_media_without_downloadable_url() -> None:
     plan = plan_downloads([tweet])
 
     # 失敗的媒體不影響同一則推文的其他媒體，編號仍依原始順序。
-    assert [t.key for t in plan.tasks] == ["alice/100/image_2.jpg"]
+    assert [t.key for t in plan.tasks] == ["alice_100_image_2.jpg"]
     assert plan.failures == [
         FetchFailure("100", "第 1 個媒體：沒有可下載的 MP4 版本")
     ]
@@ -178,7 +178,7 @@ def test_plan_downloads_reports_media_without_downloadable_url() -> None:
 def test_plan_downloads_uses_placeholder_for_unknown_author() -> None:
     plan = plan_downloads([Tweet(id="100", author="", media=(PHOTO,))])
 
-    assert plan.tasks[0].key == "unknown/100/image_1.jpg"
+    assert plan.tasks[0].key == "unknown_100_image_1.jpg"
 
 
 @pytest.fixture
@@ -218,9 +218,7 @@ async def test_download_tweets_combines_fetch_and_download_results(
     assert report.failures == [FetchFailure("404", "Not Found")]
     assert report.tweets_without_media == ["101"]
     assert report.has_failures
-    assert (
-        tmp_path / "alice" / "100" / "image_1.jpg"
-    ).read_bytes() == b"photo"
+    assert (tmp_path / "alice_100_image_1.jpg").read_bytes() == b"photo"
 
 
 async def test_run_download_wires_x_api_provider(
@@ -260,9 +258,7 @@ async def test_run_download_wires_x_api_provider(
     )
 
     assert not report.has_failures
-    assert (
-        tmp_path / "alice" / "100" / "image_1.jpg"
-    ).read_bytes() == b"original"
+    assert (tmp_path / "alice_100_image_1.jpg").read_bytes() == b"original"
     # Bearer Token 只送給 X API，不會送給媒體 CDN。
     assert api.calls.last.request.headers["Authorization"] == "Bearer token"
     assert "Authorization" not in cdn.calls.last.request.headers
@@ -294,8 +290,8 @@ async def test_fetch_plan_lists_media_without_downloading(
     plan = await fetch_plan(["100", "101", "404"], provider=provider)
 
     assert [(t.author, t.key) for t in plan.tasks] == [
-        ("alice", "alice/100/image_1.jpg"),
-        ("alice", "alice/100/video_2.mp4"),
+        ("alice", "alice_100_image_1.jpg"),
+        ("alice", "alice_100_video_2.mp4"),
     ]
     assert plan.failures == [FetchFailure("404", "Not Found")]
     assert plan.tweets_without_media == ["101"]
@@ -336,7 +332,7 @@ async def test_run_plan_wires_x_api_provider(
 
     assert [(t.key, t.url) for t in plan.tasks] == [
         (
-            "alice/100/image_1.jpg",
+            "alice_100_image_1.jpg",
             "https://pbs.twimg.com/media/P?format=jpg&name=orig",
         )
     ]
@@ -354,10 +350,10 @@ async def test_run_tasks_downloads_given_tasks_without_x_api(
     settings = Settings(_env_file=None, retries=0)  # type: ignore[call-arg]
     tasks = [
         DownloadTask(
-            "100", "alice", MediaType.PHOTO, ok, "alice/100/image_1.jpg"
+            "100", "alice", MediaType.PHOTO, ok, "alice_100_image_1.jpg"
         ),
         DownloadTask(
-            "100", "alice", MediaType.VIDEO, gone, "alice/100/video_2.mp4"
+            "100", "alice", MediaType.VIDEO, gone, "alice_100_video_2.mp4"
         ),
     ]
 
@@ -368,9 +364,7 @@ async def test_run_tasks_downloads_given_tasks_without_x_api(
         DownloadStatus.FAILED,
     ]
     assert results[1].error is not None
-    assert (
-        tmp_path / "alice" / "100" / "image_1.jpg"
-    ).read_bytes() == b"photo"
+    assert (tmp_path / "alice_100_image_1.jpg").read_bytes() == b"photo"
     # 只下載媒體，不需要 Bearer Token，也不會呼叫 X API。
     assert not any(
         str(call.request.url).startswith(DEFAULT_BASE_URL)
