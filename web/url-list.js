@@ -226,13 +226,16 @@ class TweetUrlList {
    */
   insertRow(index, value = "") {
     const input = /** @type {HTMLInputElement} */ (
+      // 網址是識別碼而不是文章：關閉自動更正、自動大寫與拼字檢查。
       LK.h("input", {
         class: "lk-input body url-row__input",
         type: "text",
+        name: "urls",
         inputmode: "url",
         enterkeyhint: "next",
         autocomplete: "off",
-        autocapitalize: "off",
+        autocapitalize: "none",
+        autocorrect: "off",
         spellcheck: "false",
       })
     );

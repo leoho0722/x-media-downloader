@@ -175,10 +175,16 @@ function renderQuota(quota) {
     : `今天的下載工作已用完，${dateTimeFormat.format(resetsAt)} 重置`;
 }
 
-/** 向伺服器查詢今天剩餘的配額；失敗時只清空顯示，不影響其他操作。 */
+/**
+ * 向伺服器查詢今天剩餘的配額；失敗時只清空顯示，不影響其他操作。
+ *
+ * 配額只是輔助資訊，請求以低優先順序送出，不和使用者的操作搶頻寬。
+ */
 async function refreshQuota() {
   try {
-    renderQuota(await callApi("GET", QUOTA_API));
+    renderQuota(
+      await callApi("GET", QUOTA_API, undefined, { priority: "low" }),
+    );
   } catch (error) {
     renderQuota(null);
     if (error instanceof AuthError && error.expired) {
@@ -815,7 +821,7 @@ function showUnavailable(message) {
  */
 function showSignedOut(message) {
   renderAppBar({});
-  document.title = "X 媒體下載器";
+  document.title = "登入｜X 媒體下載器";
   shell.main.className = "page lk-stack lk-stack--loose";
   const signIn = LK.Button({
     label: "登入",
@@ -884,13 +890,27 @@ function validateRequestEmail(field) {
 
 /** 開啟「申請邀請」對話框（不需要登入）。 */
 function openRequestDialog() {
-  const field = new FieldSlot({
-    id: "request-email",
-    label: "電子郵件",
-    type: "email",
-    placeholder: "例：you@example.com",
-    help: "管理員核准後，邀請信會寄到這個電子郵件。",
-  });
+  const field = new FieldSlot(
+    {
+      id: "request-email",
+      label: "電子郵件",
+      type: "email",
+      placeholder: "例：you@example.com",
+      help: "管理員核准後，邀請信會寄到這個電子郵件。",
+    },
+    {
+      // 使用者自己的電子郵件：讓瀏覽器自動填入，並關閉自動更正與大寫。
+      name: "email",
+      autocomplete: "email",
+      inputmode: "email",
+      autocapitalize: "none",
+      autocorrect: "off",
+      spellcheck: "false",
+      enterkeyhint: "send",
+      required: true,
+      autofocus: true,
+    },
+  );
   const submit = LK.Button({ label: "送出申請", type: "submit" });
   submit.id = "request-submit";
   const cancel = LK.Button({
@@ -905,7 +925,6 @@ function openRequestDialog() {
     fields: [field.element],
     actions: [cancel, submit],
   });
-  field.input.focus();
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (isButtonBusy(submit)) {
@@ -990,7 +1009,7 @@ function passkeyTip() {
  * 查詢使用者是否已經有 Passkey，還沒有才顯示提示。
  *
  * 新增 Passkey 要先前往 Cognito 的頁面，回到本站時會重新載入，所以每次載入
- * 只查詢一次；查詢失敗時維持隱藏。
+ * 只查詢一次；查詢失敗時維持隱藏。提示不影響操作，請求以低優先順序送出。
  */
 async function refreshPasskeyTip() {
   if (!ui.passkeyTip || ui.passkeyChecked) {
@@ -1000,6 +1019,7 @@ async function refreshPasskeyTip() {
   try {
     const data = await callApi("GET", PASSKEYS_API, undefined, {
       withAccessToken: true,
+      priority: "low",
     });
     if (ui.passkeyTip) {
       ui.passkeyTip.hidden = data?.registered !== false;
@@ -1095,7 +1115,7 @@ function showSignedIn() {
   document.title = "X 媒體下載器";
   ui.view ??= buildDownloadView();
   shell.main.className = "page lk-stack lk-stack--loose";
-  shell.main.replaceChildren(ui.view, shell.announcer);
+  shell.main.replaceChildren(ui.view);
   applyTheme();
   refreshQuota();
   refreshPasskeyTip();
@@ -1130,7 +1150,11 @@ function route() {
 
 /** 初始化頁面：處理登入導回、依登入狀態顯示畫面，並跟隨系統主題。 */
 async function init() {
-  document.getElementById("app").replaceChildren(shell.appBar, shell.main);
+  // 播報區一直留在頁面上：切換畫面時重新插入的 live region，螢幕閱讀器
+  // 不一定會朗讀，登入畫面原本也沒有播報區。
+  document
+    .getElementById("app")
+    .replaceChildren(shell.appBar, shell.main, shell.announcer);
   darkScheme.addEventListener("change", applyTheme);
   window.addEventListener("hashchange", route);
   showLoading("正在確認登入狀態…");

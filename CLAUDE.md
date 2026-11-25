@@ -104,6 +104,8 @@ CI（`.github/workflows/ci.yml`）會執行上面所有檢查，另外加上 act
 - Web：
   - 使用 LeoKit 的元件與 tokens，字型沿用系統字，主題跟隨系統。
   - 頁面有 Content-Security-Policy，不能使用 inline script、inline style 或外部資源；外部圖片只允許 `pbs.twimg.com`。
+  - CSP 啟用了 Trusted Types（`trusted-types 'none'`）：不能把字串寫入 `innerHTML`、`outerHTML`、`insertAdjacentHTML` 等 HTML sink，一律以 `LeoKit.h`、`textContent`、`replaceChildren` 建立畫面。
+  - 對話框用 `common.js` 的 `confirmDialog`／`formDialog`（原生 `dialog`、`h1` 標題、`autofocus` 決定初始焦點），不要自己管焦點或 Esc。
 
 ## 機密與安全
 

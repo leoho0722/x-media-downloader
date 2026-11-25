@@ -33,14 +33,34 @@ const ADMIN_GROUP = "admins";
 /** ID token 剩餘有效時間少於這個毫秒數時先換新，避免送出途中過期。 */
 const TOKEN_REFRESH_MARGIN_MS = 60 * 1000;
 
+/**
+ * 每個網路請求最多等待的毫秒數；連線卡住時放棄，讓畫面顯示錯誤而不是一直
+ * 停在載入中。略長於 API Gateway 的 29 秒上限，伺服器端逾時仍會回應 504。
+ * common.js 呼叫 API 時也使用這個值。
+ */
+const REQUEST_TIMEOUT_MS = 35 * 1000;
+
+/**
+ * 回傳網路請求逾時要顯示的訊息；其他錯誤回傳 `fallback`。
+ * @param {unknown} error `fetch` 拋出的錯誤。
+ * @param {string} fallback 不是逾時的時候使用的訊息。
+ * @returns {string}
+ */
+function networkErrorMessage(error, fallback) {
+  return error instanceof DOMException && error.name === "TimeoutError"
+    ? "伺服器太久沒有回應，請稍後再試。"
+    : fallback;
+}
+
 /** 登入相關錯誤；訊息可直接顯示給使用者。 */
 class AuthError extends Error {
   /**
    * @param {string} message 顯示給使用者的訊息。
-   * @param {{expired?: boolean}} [options] 其他資訊。
+   * @param {{expired?: boolean, cause?: unknown}} [options] 其他資訊；
+   *   `cause` 為造成這個錯誤的原始錯誤。
    */
   constructor(message, options = {}) {
-    super(message);
+    super(message, { cause: options.cause });
     /** 登入是否已經失效，需要重新登入。 */
     this.expired = Boolean(options.expired);
   }
@@ -177,7 +197,10 @@ class CognitoAuth {
   static async load(redirectUri) {
     let config = null;
     try {
-      const response = await fetch(AUTH_CONFIG_PATH, { cache: "no-store" });
+      const response = await fetch(AUTH_CONFIG_PATH, {
+        cache: "no-store",
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
       config = response.ok ? await response.json() : null;
     } catch {
       config = null;
@@ -391,9 +414,16 @@ class CognitoAuth {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({ client_id: this.clientId, ...params }),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
-    } catch {
-      throw new AuthError("無法連線到登入服務，請檢查網路後再試一次。");
+    } catch (error) {
+      throw new AuthError(
+        networkErrorMessage(
+          error,
+          "無法連線到登入服務，請檢查網路後再試一次。",
+        ),
+        { cause: error },
+      );
     }
     let data = null;
     try {
@@ -484,9 +514,10 @@ class CognitoAuth {
             token: refreshToken,
             client_id: this.clientId,
           }),
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         });
       } catch {
-        // 撤銷失敗仍繼續登出；refresh token 最晚 30 天後失效。
+        // 撤銷失敗或逾時仍繼續登出；refresh token 最晚 30 天後失效。
       }
     }
     const params = new URLSearchParams({

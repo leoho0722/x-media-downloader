@@ -133,7 +133,7 @@ function showAdmin(section) {
   renderAppBar({ title: "管理後台", actions: [back], signedIn: true });
   document.title = `${current.label}｜X 媒體下載器管理後台`;
   shell.main.className = "admin-page";
-  shell.main.replaceChildren(admin.view, shell.announcer);
+  shell.main.replaceChildren(admin.view);
   if (admin.section !== current.value) {
     showBanner(admin.banner, null);
   }
@@ -423,21 +423,24 @@ function renderInvitationsSection() {
     return;
   }
 
-  const filters = LK.h(
-    "div",
-    { class: "filter-row", role: "group", "aria-label": "依狀態篩選" },
-    INVITATION_FILTERS.map((filter) =>
-      LK.Chip({
-        label: filter.label,
-        selected: admin.invitationFilter === filter.value,
-        onChange: () => {
-          admin.invitationFilter = filter.value;
-          renderInvitationsSection();
-          applyTheme();
-        },
-      }),
+  // 篩選條件放在 <search> 地標中，螢幕閱讀器可以直接跳到這裡。
+  const filters = LK.h("search", {}, [
+    LK.h(
+      "div",
+      { class: "filter-row", role: "group", "aria-label": "依狀態篩選" },
+      INVITATION_FILTERS.map((filter) =>
+        LK.Chip({
+          label: filter.label,
+          selected: admin.invitationFilter === filter.value,
+          onChange: () => {
+            admin.invitationFilter = filter.value;
+            renderInvitationsSection();
+            applyTheme();
+          },
+        }),
+      ),
     ),
-  );
+  ]);
   const shown = list
     .filter(
       (item) =>
@@ -482,6 +485,9 @@ function renderInvitationsSection() {
       })
     : LK.h("p", { class: "section-sub callout", text: "沒有符合條件的邀請。" });
   table.id = "invitations-table";
+  if (shown.length) {
+    scrollableTable(table);
+  }
   admin.content.replaceChildren(stats, filters, table);
 }
 
@@ -596,13 +602,25 @@ function validateInvites(field) {
 
 /** 開啟「新增邀請」對話框。 */
 function openInviteDialog() {
-  const field = new FieldSlot({
-    id: "invite-emails",
-    label: "電子郵件",
-    multiline: true,
-    placeholder: "例：friend@example.com",
-    help: `每行一個電子郵件，一次最多 ${MAX_INVITES} 位。`,
-  });
+  const field = new FieldSlot(
+    {
+      id: "invite-emails",
+      label: "電子郵件",
+      multiline: true,
+      placeholder: "例：friend@example.com",
+      help: `每行一個電子郵件，一次最多 ${MAX_INVITES} 位。`,
+    },
+    {
+      // 其他人的電子郵件：不自動填入自己的資料，也不自動更正或大寫。
+      name: "emails",
+      autocomplete: "off",
+      autocapitalize: "none",
+      autocorrect: "off",
+      spellcheck: "false",
+      required: true,
+      autofocus: true,
+    },
+  );
   const submit = LK.Button({ label: "寄出邀請", type: "submit" });
   submit.id = "invite-submit";
   const cancel = LK.Button({
@@ -617,7 +635,6 @@ function openInviteDialog() {
     fields: [field.element],
     actions: [cancel, submit],
   });
-  field.input.focus();
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (isButtonBusy(submit)) {
@@ -734,16 +751,25 @@ function renderUsersSection() {
       value: String(users.filter((user) => !user.enabled).length),
     }),
   ]);
-  const search = LK.TextField({
+  const field = LK.TextField({
     id: "user-search",
     label: "搜尋",
     type: "search",
     placeholder: "輸入電子郵件",
     value: admin.userQuery,
   });
-  search.classList.add("user-search");
+  const input = field.querySelector(".lk-input");
+  setInputAttributes(input, {
+    name: "q",
+    autocomplete: "off",
+    autocapitalize: "none",
+    autocorrect: "off",
+    spellcheck: "false",
+  });
+  // 搜尋欄放在 <search> 地標中，螢幕閱讀器可以直接跳到這裡。
+  const search = LK.h("search", { class: "user-search" }, [field]);
   const tableSlot = LK.h("div");
-  search.querySelector(".lk-input").addEventListener("input", (event) => {
+  input.addEventListener("input", (event) => {
     admin.userQuery = event.target.value;
     renderUsersTable(tableSlot);
     applyTheme();
@@ -791,7 +817,7 @@ function renderUsersTable(slot) {
     })),
   });
   table.id = "users-table";
-  slot.replaceChildren(table);
+  slot.replaceChildren(scrollableTable(table));
 }
 
 /**
@@ -917,7 +943,7 @@ function renderUsageSection() {
     })),
   });
   table.id = "usage-table";
-  admin.content.replaceChildren(stats, table);
+  admin.content.replaceChildren(stats, scrollableTable(table));
 }
 
 // ── 憑證管理 ──────────────────────────────────────────────
@@ -981,12 +1007,22 @@ function tokenCard() {
 
 /** 開啟更換 Bearer Token 的對話框。 */
 function openTokenDialog() {
-  const field = new FieldSlot({
-    id: "x-api-token",
-    label: "新的 Bearer Token",
-    type: "password",
-    help: "貼上 X Developer Console 中 Prod App 的 Bearer Token；儲存後，新的下載工作會立即使用新的 token。",
-  });
+  const field = new FieldSlot(
+    {
+      id: "x-api-token",
+      label: "新的 Bearer Token",
+      type: "password",
+      help: "貼上 X Developer Console 中 Prod App 的 Bearer Token；儲存後，新的下載工作會立即使用新的 token。",
+    },
+    {
+      // 這是 X API 的憑證，不是登入密碼：不讓瀏覽器自動填入或提議儲存。
+      name: "token",
+      autocomplete: "off",
+      enterkeyhint: "done",
+      required: true,
+      autofocus: true,
+    },
+  );
   const submit = LK.Button({ label: "儲存", type: "submit" });
   submit.id = "token-submit";
   const cancel = LK.Button({
@@ -1000,7 +1036,6 @@ function openTokenDialog() {
     fields: [field.element],
     actions: [cancel, submit],
   });
-  field.input.focus();
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (isButtonBusy(submit)) {
@@ -1071,8 +1106,14 @@ function loginCredentialCard() {
     onChange: setSelected,
   });
   picker.id = "credential-user";
+  const pickerInput = picker.querySelector("input");
+  setInputAttributes(pickerInput, {
+    autocapitalize: "none",
+    autocorrect: "off",
+    spellcheck: "false",
+  });
   // 改動輸入內容後需要重新選擇，避免對錯誤的人操作。
-  picker.querySelector("input").addEventListener("input", () => setSelected(null));
+  pickerInput.addEventListener("input", () => setSelected(null));
   setSelected(null);
   const card = LK.Card({
     class: "lk-stack",

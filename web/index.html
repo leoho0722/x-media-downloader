@@ -2,10 +2,14 @@
 <html lang="zh-Hant-TW" data-theme="light">
   <head>
     <meta charset="utf-8">
+    <!--
+      登入 token 存在 localStorage，因此只允許載入本站的程式與樣式；Gallery 的縮圖來自 X 的 CDN。
+      程式只以 DOM API 建立元素，不寫入 innerHTML 等 HTML sink，因此以 Trusted Types 擋下所有
+      字串寫入（trusted-types 'none'：不允許建立任何 policy）。CSP 要放在其他會載入資源的標籤之前。
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://pbs.twimg.com; connect-src 'self' https://*.amazoncognito.com; object-src 'none'; base-uri 'none'; form-action 'self'; require-trusted-types-for 'script'; trusted-types 'none'">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light dark">
-    <!-- 登入 token 存在 localStorage，因此只允許載入本站的程式與樣式；Gallery 的縮圖來自 X 的 CDN。 -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://pbs.twimg.com; connect-src 'self' https://*.amazoncognito.com; object-src 'none'; base-uri 'none'; form-action 'self'">
     <meta name="referrer" content="no-referrer">
     <title>X 媒體下載器</title>
     <script src="theme.js"></script>

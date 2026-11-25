@@ -286,8 +286,10 @@ GitHub Actions 以 **OIDC** 取得暫時的 AWS 憑證，GitHub 上不存放任�
 - 檔案：`auth.js`（登入）、`common.js`（API 呼叫、欄位、對話框等共用工具）、`admin.js`（管理後台）、`url-list.js`（下載頁的推文網址清單）、`app.js`（下載頁、Gallery、登入畫面與路由）。
 - **推文網址清單**（`url-list.js`）：一格一則。貼上網址或按 Enter 且網址有效時，自動新增下一格並把焦點移過去；網址無效時留在原地並顯示錯誤。一次貼上多個網址時逐行取出其中的推文網址，自動拆成多格（重複的推文與超過上限的部分不加入，並在清單下方說明）。每格右側有移除按鈕，上方顯示「已填／上限」。網址規則與後端的 `tweet_url` 相同，上限取自 `GET /api/quota` 的 `max_tweets_per_job`（部署參數 `MaxTweetsPerJob`）。
 - **Gallery**：工作完成後依媒體清單以縮圖網格列出所有檔案（影片與 GIF 標示種類與長度，縮圖載入失敗時改顯示種類）。每個縮圖都是可切換的按鈕（`aria-pressed`，鍵盤也能勾選），有「全選」與「取消全選」。沒有勾選時「全部下載（zip）」是主要按鈕；勾選後改由「下載選取的 N 個」擔任主要按鈕，畫面上只有一個主要按鈕。按下後才請後端下載並打包 zip，打包期間按鈕顯示載入狀態，另一個下載按鈕暫時停用，下方顯示進度條：下載中為百分比與「已下載 3/10 個檔案」，Worker 還沒開始或正在打包 zip 時改為不確定的進度條（超過 1 秒才顯示，已打包過的檔案組不會閃現）；部分檔案下載失敗時以警告列出。
-- 主題跟隨系統的淺色／深色設定；深色主題的卡片改用 flat（LeoKit Card 規範）。
+- 主題跟隨系統的淺色／深色設定；深色主題的卡片改用 flat（LeoKit Card 規範）。`:root` 的 `color-scheme` 跟著主題切換，捲軸與表單控制項等瀏覽器原生的介面也會一起變色。
 - 依 LeoKit 規範處理：欄位錯誤態（紅框加圖示加文字，焦點移到錯誤欄位）、狀態以圖示加文字的 `Badge` 表達、超過 1 秒才顯示進度條、畫面上只保留一個主要按鈕。
+- 對 API 與 Cognito 的每個請求最多等待 35 秒（略長於 API Gateway 的 29 秒上限），連線卡住時顯示「伺服器太久沒有回應」，不會一直停在載入中。剩餘配額與 Passkey 的查詢以低優先順序（`fetch` 的 `priority: "low"`）送出，不和使用者的操作搶頻寬。
+- 螢幕閱讀器的播報區（`role="status"`）一直留在頁面上，登入畫面也能朗讀「已送出申請」等結果。電子郵件欄位標示 `autocomplete="email"` 讓瀏覽器自動填入；網址、電子郵件與搜尋欄關閉自動更正與自動大寫。
 
 登入（`web/auth.js`）：
 
@@ -306,9 +308,10 @@ GitHub Actions 以 **OIDC** 取得暫時的 AWS 憑證，GitHub 上不存放任�
 - **憑證管理**：
   - X API Bearer Token：顯示是否已設定、末 4 碼與最後更新時間，可以更換（寫入 SSM SecureString）。Worker 每個工作都重新讀取，更換後立即生效。
   - 使用者登入憑證：選擇使用者後，寄送重設密碼的驗證碼，或讓對方在所有裝置登出。Passkey 只能由使用者本人登入後移除（Cognito 的限制）。
-- 對話框使用原生 `dialog`（焦點鎖、Esc 關閉交給瀏覽器），外觀沿用 LeoKit Dialog；破壞性操作的確認按鈕使用 destructive 樣式。
+- 對話框使用原生 `dialog`（焦點鎖、Esc 與返回手勢關閉、關閉後焦點回到原本的按鈕都交給瀏覽器），外觀沿用 LeoKit Dialog，以 `aria-labelledby` 指向對話框的 `h1` 標題；開啟時背後的頁面不跟著捲動。確認對話框的按鈕放在 `<form method="dialog">` 中，也可以點背景取消（`closedby="any"`；Safari 不支援，改以 pointer 事件補上）；破壞性操作的確認按鈕使用 destructive 樣式，預設焦點在「取消」。含輸入欄位的對話框點背景不會關閉，以免誤觸而失去輸入的內容。
+- 篩選與搜尋放在 `<search>` 地標中；表格在窄螢幕上於容器內水平捲動，容器可以用鍵盤取得焦點捲動，並以表格標題命名。
 - 是否為管理員由 API 依驗證過的 token 判斷，前端只用來決定是否顯示。
-- 因為 token 存在 `localStorage`，頁面以 Content-Security-Policy 限制只能載入本站的程式與樣式，並只允許連線到本站與 Cognito；圖片另外允許 Gallery 縮圖所在的 `pbs.twimg.com`。
+- 因為 token 存在 `localStorage`，頁面以 Content-Security-Policy 限制只能載入本站的程式與樣式，並只允許連線到本站與 Cognito；圖片另外允許 Gallery 縮圖所在的 `pbs.twimg.com`。CSP 另外以 Trusted Types（`require-trusted-types-for 'script'; trusted-types 'none'`）擋下所有寫入 `innerHTML` 等 HTML sink 的字串：畫面一律以 DOM API（`LeoKit.h`、`textContent`）建立，修改 Web 時不能使用 `innerHTML`，否則會在支援的瀏覽器上直接出錯。
 
 `web/config.json` 由部署腳本產生、不進版控，格式見 `web/config.example.json`。部署腳本上傳網頁檔案時一律加上 `Cache-Control: no-cache`，瀏覽器（包含加到主畫面的網頁 App）每次載入都會確認有沒有新版，更新後不會混用新舊檔案。其中的 `version` 取自 `pyproject.toml`（`uv version --short`），顯示在頁首標題右側；沒有或格式不正確時不顯示。
 

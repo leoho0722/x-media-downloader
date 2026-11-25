@@ -8,22 +8,45 @@
   display: none !important;
 }
 
+/*
+ * 讓捲軸、表單控制項等瀏覽器原生的介面跟著主題變色。LeoKit 的 token 只依
+ * data-theme 切換顏色，沒有宣告 color-scheme；data-theme 由 theme.js 與
+ * applyTheme() 依系統設定切換，這裡讓兩者一致。
+ */
+:root {
+  color-scheme: light dark;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
 body {
   margin: 0;
-  min-height: 100vh;
+  /* dvh 會隨手機瀏覽器的網址列出現或收起調整，vh 則固定以收起時計算。 */
+  min-block-size: 100dvh;
   background: var(--bg-canvas);
   color: var(--text-primary);
 }
 
+/* 不支援 <search> 的瀏覽器會把它當成行內元素。 */
+search {
+  display: block;
+}
+
 .page-bar {
   position: sticky;
-  top: 0;
+  inset-block-start: 0;
   z-index: 1;
 }
 
 .page {
-  max-width: var(--content-max);
-  margin: 0 auto;
+  max-inline-size: var(--content-max);
+  margin-inline: auto;
   padding: var(--spacing-24) var(--spacing-16) var(--spacing-48);
 }
 
@@ -40,6 +63,23 @@ body {
 .section-sub {
   margin: 0;
   color: var(--text-secondary);
+}
+
+/*
+ * 標題換行時平均分配每一行的長度；說明文字避免最後一行只剩一兩個字。
+ * 不支援的瀏覽器照一般方式換行。
+ */
+.section-title,
+.lk-dialog__title {
+  text-wrap: balance;
+}
+
+.page-intro,
+.section-sub,
+.lk-dialog__body,
+.gallery-note,
+.page-note p {
+  text-wrap: pretty;
 }
 
 /*
@@ -97,7 +137,6 @@ body {
   margin: 0;
 }
 
-/* 電子郵件可能很長：在窄螢幕上截斷，避免擠掉登出按鈕。 */
 /* 表格中同一列的多個操作按鈕。 */
 .row-actions {
   display: flex;
@@ -111,9 +150,10 @@ body {
   vertical-align: baseline;
 }
 
+/* 電子郵件可能很長：在窄螢幕上截斷，避免擠掉登出按鈕。 */
 .account {
-  min-width: 0;
-  max-width: 40vw;
+  min-inline-size: 0;
+  max-inline-size: 40vw;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -158,13 +198,13 @@ body {
 
 .url-row__line .lk-field__wrap {
   flex: 1 1 auto;
-  min-width: 0;
+  min-inline-size: 0;
 }
 
 /* 只有圖示的正方形按鈕，高度與輸入框相同。 */
 .url-row__remove {
   flex: none;
-  width: var(--control-h-md);
+  inline-size: var(--control-h-md);
   padding-inline: 0;
   color: var(--text-secondary);
 }
@@ -174,20 +214,26 @@ body {
   visibility: hidden;
 }
 
-
 .noscript {
-  max-width: var(--content-max);
+  max-inline-size: var(--content-max);
   margin: var(--spacing-24) auto;
   padding: 0 var(--spacing-16);
 }
 
-.visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
+/*
+ * 只給螢幕閱讀器的內容。clip 已經淘汰，改用 clip-path；內容取得焦點時
+ * （例如略過連結）恢復顯示。
+ */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
 }
 
 /* 管理員的頁首有三個動作：窄螢幕上隱藏電子郵件，保留「管理後台／返回下載」與登出。 */
@@ -200,8 +246,8 @@ body {
 /* ── 管理後台 ─────────────────────────────────────────────── */
 
 .admin-page {
-  max-width: 1200px;
-  margin: 0 auto;
+  max-inline-size: 1200px;
+  margin-inline: auto;
   padding: var(--spacing-24) var(--spacing-16) var(--spacing-48);
 }
 
@@ -240,11 +286,11 @@ body {
 
 .admin-heading__text {
   flex: 1 1 280px;
-  min-width: 0;
+  min-inline-size: 0;
 }
 
 .admin-heading__text > * + * {
-  margin-top: var(--spacing-4);
+  margin-block-start: var(--spacing-4);
 }
 
 .admin-heading__actions {
@@ -290,8 +336,17 @@ body {
 }
 
 #invitations-table td:nth-child(3) {
-  min-width: 14em;
+  min-inline-size: 14em;
   white-space: normal;
+}
+
+/*
+ * 表格在窄螢幕上於容器內水平捲動；容器可以用鍵盤取得焦點來捲動（見
+ * common.js 的 scrollableTable），取得焦點時顯示與其他控制項相同的外框。
+ */
+.lk-table-wrap:focus-visible {
+  outline: var(--focus-ring-w) solid var(--border-focus);
+  outline-offset: var(--focus-ring-offset);
 }
 
 .filter-row {
@@ -307,7 +362,7 @@ body {
 }
 
 .user-search {
-  max-width: 360px;
+  max-inline-size: 360px;
 }
 
 /* 原生 dialog：外觀交給內層的 LeoKit Dialog，背景使用 scrim token。 */
@@ -320,7 +375,19 @@ dialog.modal {
   color: var(--text-primary);
 }
 
+/*
+ * showModal() 只讓背後的頁面無法操作，不會阻止捲動：在背景或對話框內捲動
+ * 時，捲動會傳到後面的頁面。backdrop 預設不是捲動容器，要先設 overflow
+ * 才會套用 overscroll-behavior。不在 html／body 設 overflow: hidden，
+ * 以免捲軸消失造成版面左右位移。
+ */
+dialog.modal:modal {
+  overscroll-behavior: contain;
+}
+
 dialog.modal::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
   background: var(--bg-scrim);
 }
 
@@ -331,6 +398,11 @@ dialog.modal .lk-dialog {
 /* 沒有提示時不佔位置，避免在堆疊版面中多出一段間距。 */
 .form-banner:empty {
   display: none;
+}
+
+/* 提示中可能有很長的檔名或電子郵件，窄螢幕上允許在任意位置換行。 */
+.form-banner {
+  overflow-wrap: anywhere;
 }
 
 /* ── 下載結果的 Gallery ─────────────────────────────────────── */
@@ -399,8 +471,8 @@ dialog.modal .lk-dialog {
 /* 右上角的勾選標記：未選取是空心圓，選取後填滿並顯示勾號。 */
 .gallery-check {
   position: absolute;
-  top: var(--spacing-8);
-  right: var(--spacing-8);
+  inset-block-start: var(--spacing-8);
+  inset-inline-end: var(--spacing-8);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -425,8 +497,8 @@ dialog.modal .lk-dialog {
 
 .gallery-badge {
   position: absolute;
-  bottom: var(--spacing-8);
-  left: var(--spacing-8);
+  inset-block-end: var(--spacing-8);
+  inset-inline-start: var(--spacing-8);
 }
 
 .gallery-note {

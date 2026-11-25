@@ -46,18 +46,33 @@ const shell = {
 /** API 回應錯誤。 */
 class ApiError extends Error {
   /**
-   * @param {number} status HTTP 狀態碼。
+   * @param {number} status HTTP 狀態碼；沒有收到回應時為 0。
    * @param {string} message 伺服器回傳或依狀態碼產生的錯誤訊息。
    * @param {any} [data] 回應的 JSON 內容。
+   * @param {{cause?: unknown}} [options] `cause` 為造成這個錯誤的原始錯誤
+   *   （例如連線失敗時 `fetch` 拋出的錯誤）。
    */
-  constructor(status, message, data) {
-    super(message);
+  constructor(status, message, data, options = {}) {
+    super(message, { cause: options.cause });
     /** HTTP 狀態碼。 */
     this.status = status;
     /** 伺服器指出的無效輸入（例如推文網址或電子郵件）。 */
     this.invalid = Array.isArray(data?.invalid) ? data.invalid : [];
     /** 每日配額用完時，伺服器回傳的配額狀態。 */
     this.quota = data?.quota ?? null;
+  }
+}
+
+/**
+ * 在 LeoKit 欄位的輸入元素上設定 TextField 沒有提供的屬性（例如
+ * `autocomplete`、`required`）。
+ * @param {HTMLElement} input 輸入元素。
+ * @param {Record<string, string | boolean>} attributes 屬性；`true` 代表
+ *   不帶值的布林屬性。
+ */
+function setInputAttributes(input, attributes) {
+  for (const [name, value] of Object.entries(attributes)) {
+    input.setAttribute(name, value === true ? "" : String(value));
   }
 }
 
@@ -70,14 +85,41 @@ class ApiError extends Error {
 class FieldSlot {
   /**
    * @param {object} options 傳給 `LeoKit.TextField` 的設定（需含 `id`）。
+   * @param {Record<string, string | boolean>} [inputAttributes] 另外設定在
+   *   輸入元素上的屬性，重建後也會保留。
    */
-  constructor(options) {
+  constructor(options, inputAttributes = {}) {
     /** 建立欄位的固定設定。 */
     this.options = options;
+    /** 另外設定在輸入元素上的屬性。 */
+    this.inputAttributes = inputAttributes;
     /** 目前的錯誤訊息；沒有錯誤時為空字串。 */
     this.error = "";
     /** 目前掛在畫面上的欄位元素。 */
-    this.element = LK.TextField(options);
+    this.element = this.build("");
+  }
+
+  /**
+   * 建立欄位元素。
+   *
+   * 沒有錯誤時明確設定 `aria-invalid="false"`：Firefox 與 Safari 會把空白
+   * 的 `required` 欄位一開始就當成無效，使用者還沒輸入就朗讀「無效」。
+   * @param {string} error 錯誤訊息；空字串代表沒有錯誤。
+   * @param {string} [value] 欄位的內容。
+   * @returns {HTMLElement}
+   */
+  build(error, value) {
+    const element = LK.TextField({
+      ...this.options,
+      value: value ?? this.options.value,
+      error: error || undefined,
+    });
+    const input = element.querySelector(".lk-input");
+    setInputAttributes(input, this.inputAttributes);
+    if (!error) {
+      input.setAttribute("aria-invalid", "false");
+    }
+    return element;
   }
 
   /** 欄位內的輸入元素。 */
@@ -99,11 +141,7 @@ class FieldSlot {
       return;
     }
     const hadFocus = document.activeElement === this.input;
-    const next = LK.TextField({
-      ...this.options,
-      value: this.value,
-      error: error || undefined,
-    });
+    const next = this.build(error, this.value);
     this.element.replaceWith(next);
     this.element = next;
     this.error = error;
@@ -147,15 +185,21 @@ function errorMessage(status, data) {
 /** 把 access token 交給 API 時使用的請求標頭；需與 API Lambda 一致。 */
 const ACCESS_TOKEN_HEADER = "X-Cognito-Access-Token";
 
+/** 無法連線到 API 時顯示的訊息。 */
+const CONNECTION_ERROR_MESSAGE = "無法連線到伺服器，請檢查網路後再試一次。";
+
 /**
  * 帶著 ID token 呼叫 API 並回傳 JSON 內容。
  *
- * 收到 401 時先換新 token 再重試一次；仍然 401 表示登入已失效。
+ * 收到 401 時先換新 token 再重試一次；仍然 401 表示登入已失效。每次請求
+ * 最多等待 `REQUEST_TIMEOUT_MS`（auth.js）。
  * @param {string} method HTTP 方法。
  * @param {string} path API 路徑。
  * @param {object} [body] 請求內容。
- * @param {{withAccessToken?: boolean}} [options] `withAccessToken` 為 true
- *   時另外以 `X-Cognito-Access-Token` 標頭帶入 access token。
+ * @param {{withAccessToken?: boolean, priority?: RequestPriority}} [options]
+ *   `withAccessToken` 為 true 時另外以 `X-Cognito-Access-Token` 標頭帶入
+ *   access token；`priority` 為 `"low"` 時讓這個請求讓出頻寬給使用者操作
+ *   觸發的請求（不支援的瀏覽器會忽略）。
  * @returns {Promise<any>}
  */
 async function callApi(method, path, body, options = {}) {
@@ -172,6 +216,8 @@ async function callApi(method, path, body, options = {}) {
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
       cache: "no-store",
+      priority: options.priority ?? "auto",
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   };
   let response;
@@ -185,7 +231,12 @@ async function callApi(method, path, body, options = {}) {
     if (error instanceof AuthError) {
       throw error;
     }
-    throw new ApiError(0, "無法連線到伺服器，請檢查網路後再試一次。");
+    throw new ApiError(
+      0,
+      networkErrorMessage(error, CONNECTION_ERROR_MESSAGE),
+      undefined,
+      { cause: error },
+    );
   }
   if (response.status === 401) {
     auth.clear();
@@ -209,9 +260,15 @@ async function callPublicApi(method, path, body) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
       cache: "no-store",
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
-  } catch {
-    throw new ApiError(0, "無法連線到伺服器，請檢查網路後再試一次。");
+  } catch (error) {
+    throw new ApiError(
+      0,
+      networkErrorMessage(error, CONNECTION_ERROR_MESSAGE),
+      undefined,
+      { cause: error },
+    );
   }
   return readResponse(response);
 }
@@ -225,7 +282,13 @@ async function readResponse(response) {
   let data = null;
   try {
     data = await response.json();
-  } catch {
+  } catch (error) {
+    // 讀取內容途中逾時：沒有拿到完整的回應，視為連線失敗。
+    if (error instanceof DOMException && error.name === "TimeoutError") {
+      throw new ApiError(0, networkErrorMessage(error, ""), undefined, {
+        cause: error,
+      });
+    }
     // 回應不是 JSON（例如 CloudFront 錯誤頁），交由狀態碼判斷。
   }
   if (!response.ok) {
@@ -411,16 +474,67 @@ function cxClass(...names) {
 }
 
 /**
- * 以原生 `dialog` 開啟對話框：焦點鎖、Esc 關閉與背景遮罩交給瀏覽器
- * （LeoKit Dialog 的建議做法）。關閉後自動移除。
+ * 回傳點擊位置是否在對話框的外框之外（也就是點在背景上）。
+ *
+ * 不能只看 `event.target`：點在對話框本身的 padding 或子元素之間的空隙時，
+ * target 也是 dialog。
+ * @param {PointerEvent} event 指標事件。
+ * @param {HTMLDialogElement} dialog 對話框。
+ * @returns {boolean}
+ */
+function isOutsideDialog(event, dialog) {
+  const rect = dialog.getBoundingClientRect();
+  return (
+    event.clientX < rect.left ||
+    event.clientX > rect.right ||
+    event.clientY < rect.top ||
+    event.clientY > rect.bottom
+  );
+}
+
+/**
+ * 為不支援 `closedby` 的瀏覽器（Safari）補上點背景關閉。按下與放開都要在
+ * 背景上，避免從對話框內拖曳選取文字、在背景放開時誤關。
+ * @param {HTMLDialogElement} dialog 對話框。
+ */
+function addLightDismissFallback(dialog) {
+  let pressedOutside = false;
+  dialog.addEventListener("pointerdown", (event) => {
+    pressedOutside = isOutsideDialog(event, dialog);
+  });
+  dialog.addEventListener("pointerup", (event) => {
+    if (pressedOutside && isOutsideDialog(event, dialog)) {
+      dialog.close();
+    }
+  });
+}
+
+/**
+ * 以原生 `dialog` 開啟對話框：焦點鎖、Esc 與返回手勢關閉、背景遮罩以及
+ * 關閉後把焦點還給原本的按鈕，都交給瀏覽器（LeoKit Dialog 的建議做法）。
+ * 一開始的焦點由內容中帶有 `autofocus` 的元素決定。關閉後自動移除。
  * @param {HTMLElement} panel 對話框內容。
- * @param {string} label 對話框名稱，會被朗讀。
+ * @param {string} titleId 對話框標題的 id，作為朗讀的名稱。
+ * @param {{lightDismiss?: boolean}} [options] `lightDismiss` 為 true 時，
+ *   點背景也會關閉（`closedby="any"`）；有輸入內容的表單不要使用，以免誤觸
+ *   而失去輸入的內容。
  * @returns {HTMLDialogElement}
  */
-function openModal(panel, label) {
-  const dialog = LK.h("dialog", { class: "modal", "aria-label": label }, [
-    panel,
-  ]);
+function openModal(panel, titleId, options = {}) {
+  const dialog = /** @type {HTMLDialogElement} */ (
+    LK.h(
+      "dialog",
+      {
+        class: "modal",
+        "aria-labelledby": titleId,
+        closedby: options.lightDismiss ? "any" : null,
+      },
+      [panel],
+    )
+  );
+  if (options.lightDismiss && !("closedBy" in HTMLDialogElement.prototype)) {
+    addLightDismissFallback(dialog);
+  }
   dialog.addEventListener("close", () => dialog.remove());
   document.body.append(dialog);
   dialog.showModal();
@@ -428,7 +542,25 @@ function openModal(panel, label) {
 }
 
 /**
+ * 建立對話框的標題。對話框是獨立於頁面的視窗，標題使用 `h1`；外觀沿用
+ * LeoKit Dialog。
+ * @param {string} title 標題文字。
+ * @returns {HTMLElement}
+ */
+function dialogTitle(title) {
+  return LK.h("h1", {
+    id: LK.uid("dialog-title"),
+    class: "lk-dialog__title title-3",
+    text: title,
+  });
+}
+
+/**
  * 顯示確認對話框。
+ *
+ * 按鈕放在 `<form method="dialog">` 中，按下後由瀏覽器關閉對話框，並把按鈕
+ * 的 `value` 設為 `returnValue`；按 Esc 或點背景關閉時 `returnValue` 是
+ * 空字串，視為取消。破壞性操作的預設焦點在「取消」，避免直接按 Enter 就執行。
  * @param {object} options 對話框內容。
  * @param {string} options.title 問句，說明要做什麼。
  * @param {string} options.body 說明後果。
@@ -438,24 +570,27 @@ function openModal(panel, label) {
  */
 function confirmDialog({ title, body, confirmLabel, destructive = false }) {
   return new Promise((resolve) => {
-    let dialog = null;
     const cancel = LK.Button({
       label: "取消",
       variant: "secondary",
-      onClick: () => dialog.close("cancel"),
+      type: "submit",
     });
+    cancel.value = "cancel";
     const confirm = LK.Button({
       label: confirmLabel,
       variant: destructive ? "destructive" : "primary",
-      onClick: () => dialog.close("confirm"),
+      type: "submit",
     });
+    confirm.value = "confirm";
     confirm.id = "confirm-action";
-    const panel = LK.Dialog({ title, body, actions: [cancel, confirm] });
-    // 角色與名稱由外層的原生 dialog 提供，避免重複朗讀。
-    for (const name of ["role", "aria-modal", "aria-label"]) {
-      panel.removeAttribute(name);
-    }
-    dialog = openModal(panel, title);
+    (destructive ? cancel : confirm).autofocus = true;
+    const heading = dialogTitle(title);
+    const panel = LK.h("form", { method: "dialog", class: "lk-dialog" }, [
+      heading,
+      LK.h("p", { class: "lk-dialog__body callout", text: body }),
+      LK.h("div", { class: "lk-dialog__actions" }, [cancel, confirm]),
+    ]);
+    const dialog = openModal(panel, heading.id, { lightDismiss: true });
     dialog.setAttribute("role", "alertdialog");
     dialog.addEventListener("close", () =>
       resolve(dialog.returnValue === "confirm"),
@@ -465,6 +600,9 @@ function confirmDialog({ title, body, confirmLabel, destructive = false }) {
 
 /**
  * 顯示含表單的對話框（沿用 LeoKit Dialog 的外觀）。
+ *
+ * 要一開始取得焦點的欄位，在輸入元素加上 `autofocus`。按 Esc 或返回手勢
+ * 仍可關閉，但點背景不會，以免誤觸而失去輸入的內容。
  * @param {object} options 對話框內容。
  * @param {string} options.id 表單的 id。
  * @param {string} options.title 標題。
@@ -475,13 +613,31 @@ function confirmDialog({ title, body, confirmLabel, destructive = false }) {
  */
 function formDialog({ id, title, body, fields, actions }) {
   const banner = LK.h("div", { class: "form-banner" });
+  const heading = dialogTitle(title);
   const form = LK.h("form", { id, class: "lk-dialog modal-form", novalidate: true }, [
-    LK.h("h2", { class: "lk-dialog__title title-3", text: title }),
+    heading,
     body ? LK.h("p", { class: "lk-dialog__body callout", text: body }) : null,
     LK.h("div", { class: "lk-stack" }, fields),
     banner,
     LK.h("div", { class: "lk-dialog__actions" }, actions),
   ]);
-  const dialog = openModal(form, title);
+  const dialog = openModal(form, heading.id);
   return { dialog, form, banner };
+}
+
+/**
+ * 讓 LeoKit 表格的捲動容器可以用鍵盤操作：窄螢幕上表格在容器內水平捲動，
+ * 容器要能取得焦點，只用鍵盤的人才能捲動；並以表格標題命名這個區域。
+ * @param {HTMLElement} table `LeoKit.Table` 回傳的元素（捲動容器）。
+ * @returns {HTMLElement}
+ */
+function scrollableTable(table) {
+  const caption = table.querySelector("caption");
+  if (caption) {
+    caption.id ||= LK.uid("table-caption");
+    table.setAttribute("aria-labelledby", caption.id);
+  }
+  table.setAttribute("role", "region");
+  table.tabIndex = 0;
+  return table;
 }
