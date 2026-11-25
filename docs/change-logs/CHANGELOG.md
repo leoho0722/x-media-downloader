@@ -4,6 +4,26 @@
 
 格式參考 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，版本號遵循 [Semantic Versioning](https://semver.org/)，對應的 Git tag 為 `release-v<版本>`。
 
+## [0.3.3] - 2026-11-26
+
+### 變更
+
+- Web：依 [modern-web-guidance](https://www.npmjs.com/package/modern-web-guidance) 的指引整理網頁程式
+  - CSP 加上 Trusted Types（`require-trusted-types-for 'script'; trusted-types 'none'`），擋下所有寫入 `innerHTML` 等 HTML sink 的字串；畫面原本就只以 DOM API 建立，LeoKit 也沒有使用 HTML sink。CSP 的 `<meta>` 移到其他會載入資源的標籤之前
+  - 對話框：標題改為 `h1`，以 `aria-labelledby` 命名；初始焦點改由 `autofocus` 決定，破壞性操作的預設焦點在「取消」；確認對話框的按鈕改用 `<form method="dialog">`，並可以點背景取消（`closedby="any"`，Safari 不支援，以 pointer 事件補上）；含輸入欄位的對話框點背景不會關閉；開啟時背後的頁面不跟著捲動（`overscroll-behavior`）
+  - 對 API、Cognito 與 `config.json` 的請求最多等待 35 秒（`AbortSignal.timeout`，略長於 API Gateway 的 29 秒上限），逾時顯示「伺服器太久沒有回應」，不會一直停在載入中；`ApiError`、`AuthError` 帶上原始錯誤（`cause`）
+  - 剩餘配額與 Passkey 的查詢以低優先順序送出（`fetch` 的 `priority: "low"`）
+  - 表單：申請邀請的電子郵件欄位加上 `autocomplete="email"`；網址、電子郵件與搜尋欄關閉自動更正與自動大寫；Bearer Token 欄位加上 `autocomplete="off"`。`FieldSlot` 可以另外設定輸入元素的屬性（重建後保留），沒有錯誤時明確設定 `aria-invalid="false"`
+  - 管理後台：篩選與搜尋放在 `<search>` 中；表格的捲動容器可以用鍵盤取得焦點（`common.js` 的 `scrollableTable`：`tabindex="0"`、`role="region"`，以表格標題命名）
+  - CSS：`:root` 依主題設定 `color-scheme`，捲軸與表單控制項跟著深色模式變色；`100vh` 改為 `100dvh`；`.visually-hidden` 改用 `clip-path`（`clip` 已淘汰）；標題與說明文字加上 `text-wrap`；提示中的長檔名與電子郵件可以在任意位置換行；位置與尺寸改用邏輯屬性
+  - 登入畫面的頁面標題改為「登入｜X 媒體下載器」
+- CLAUDE.md 加上 Web 不能寫入 `innerHTML`、對話框一律用 `confirmDialog`／`formDialog` 的規則
+- 沒有新的 AWS 資源或權限，CD 不需要重新執行 bootstrap
+
+### 修正
+
+- Web：登入畫面沒有螢幕閱讀器的播報區，送出邀請申請後不會朗讀「已送出申請」。播報區改為一直留在頁面上（原本每次切換畫面時重新插入 `main`，重新插入的 live region 也不一定會被朗讀）
+
 ## [0.3.2] - 2026-10-03
 
 ### 變更
@@ -129,6 +149,7 @@
 - uv、ruff、pytest（respx、moto）與 Dev Container
 - CI：ruff、pytest、cfn-lint、actionlint、shellcheck 與 Web 的 JavaScript 語法檢查
 
+[0.3.3]: https://github.com/leoho0722/x-media-downloader/releases/tag/release-v0.3.3
 [0.3.2]: https://github.com/leoho0722/x-media-downloader/releases/tag/release-v0.3.2
 [0.3.1]: https://github.com/leoho0722/x-media-downloader/releases/tag/release-v0.3.1
 [0.3.0]: https://github.com/leoho0722/x-media-downloader/releases/tag/release-v0.3.0
